@@ -35,7 +35,6 @@ func main() {
 		log.Fatalf("load timezone: %v", err)
 	}
 	time.Local = location
-	log.Printf("timezone=%s current_time=%s", location, time.Now().Format(time.RFC3339))
 	addr := envOrDefault("ADDR", "127.0.0.1:8080")
 
 	repository, err := sqlite.Open(databasePath)
@@ -54,7 +53,7 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("mahjong-score listening on %s", addr)
+		log.Printf("mahjong-score listening on %s timezone=%s", addr, location)
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("serve: %v", err)
 		}

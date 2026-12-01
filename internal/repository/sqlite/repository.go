@@ -184,7 +184,7 @@ func (r *Repository) CreateGame(ctx context.Context, game domain.Game) (domain.G
 	revision, rulePath, title := citationValues(game.RuleCitation)
 	result, err := tx.ExecContext(ctx,
 		`INSERT INTO games (session_id, rule_revision, rule_path, rule_title, created_at) VALUES (?, ?, ?, ?, ?)`,
-		game.SessionID, revision, rulePath, title, game.CreatedAt.UTC().Format(time.RFC3339),
+		game.SessionID, revision, rulePath, title, game.CreatedAt.Format(time.RFC3339),
 	)
 	if err != nil {
 		return domain.Game{}, err
@@ -224,7 +224,6 @@ func (r *Repository) ListGames(ctx context.Context, sessionID int64) ([]domain.G
 	defer rows.Close()
 
 	games := make([]domain.Game, 0)
-	indexByID := make(map[int64]int)
 	for rows.Next() {
 		var gameID int64
 		var createdAt string
@@ -233,14 +232,11 @@ func (r *Repository) ListGames(ctx context.Context, sessionID int64) ([]domain.G
 		if err := rows.Scan(&gameID, &createdAt, &revision, &rulePath, &title, &result.PlayerName, &result.Score); err != nil {
 			return nil, err
 		}
-		index, exists := indexByID[gameID]
-		if !exists {
+		if len(games) == 0 || games[len(games)-1].ID != gameID {
 			parsed, err := time.Parse(time.RFC3339, createdAt)
 			if err != nil {
 				return nil, err
 			}
-			index = len(games)
-			indexByID[gameID] = index
 			games = append(games, domain.Game{
 				ID:           gameID,
 				SessionID:    sessionID,
@@ -248,15 +244,9 @@ func (r *Repository) ListGames(ctx context.Context, sessionID int64) ([]domain.G
 				CreatedAt:    parsed,
 			})
 		}
-		games[index].Results = append(games[index].Results, result)
+		game := &games[len(games)-1]
+		game.Results = append(game.Results, result)
 	}
-	// Compare instants so legacy offsets and UTC records can coexist.
-	sort.SliceStable(games, func(i, j int) bool {
-		if games[i].CreatedAt.Equal(games[j].CreatedAt) {
-			return games[i].ID < games[j].ID
-		}
-		return games[i].CreatedAt.Before(games[j].CreatedAt)
-	})
 	return games, rows.Err()
 }
 

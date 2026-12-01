@@ -523,7 +523,7 @@ function startGameEdit(gameID) {
   scorePanel.scrollIntoView({behavior: "smooth", block: "start"});
 }
 
-function cancelGameEdit(clearInputs = true) {
+function cancelGameEdit() {
   const namesToRestore = editingGameID !== null ? playerNamesBeforeEdit : null;
   editingGameID = null;
   playerNamesBeforeEdit = null;
@@ -533,19 +533,17 @@ function cancelGameEdit(clearInputs = true) {
   saveGameButton.textContent = "半荘を保存";
   cancelGameEditButton.hidden = true;
   updateCopyLatestGameButton();
-  if (clearInputs) {
-    for (let index = 0; index < 4; index += 1) {
-      scoreForm.elements[`player-${index}`].value = namesToRestore?.[index] ?? "";
-      scoreForm.elements[`score-${index}`].value = "0";
-    }
-    ruleCitationSelect.value = ruleCitationBeforeEdit ?? "";
-    ruleCitationBeforeEdit = null;
-    formMessage.textContent = "";
-    updateTotal();
+  for (let index = 0; index < 4; index += 1) {
+    scoreForm.elements[`player-${index}`].value = namesToRestore?.[index] ?? "";
+    scoreForm.elements[`score-${index}`].value = "0";
   }
+  ruleCitationSelect.value = ruleCitationBeforeEdit ?? "";
+  ruleCitationBeforeEdit = null;
+  formMessage.textContent = "";
+  updateTotal();
 }
 
-cancelGameEditButton.addEventListener("click", () => cancelGameEdit());
+cancelGameEditButton.addEventListener("click", cancelGameEdit);
 gamesContainer.addEventListener("click", async event => {
   const editButton = event.target.closest("[data-edit-game]");
   if (editButton) {
