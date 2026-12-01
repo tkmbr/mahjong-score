@@ -9,8 +9,9 @@ import (
 func logMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		next.ServeHTTP(w, r)
-		log.Printf("%s %s %s", r.Method, r.URL.Path, time.Since(started).Round(time.Millisecond))
+		log.Printf("method=%s path=%q duration=%s", r.Method, r.URL.Path, time.Since(started).Round(time.Microsecond))
 	})
 }
 

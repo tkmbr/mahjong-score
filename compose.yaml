@@ -1,16 +1,13 @@
+name: mahjong-score-v2
+
 services:
   app:
     build:
       context: .
-    ports:
-      - "8080:8080"
-    environment:
-      TZ: Asia/Tokyo
-      ADDR: ":8080"
-      DATABASE_PATH: /data/mahjong-score.db
     volumes:
-      - mahjong-data:/data
+      - mahjong-data-v2:/data
     restart: unless-stopped
+    stop_grace_period: 15s
 
 volumes:
-  mahjong-data:
+  mahjong-data-v2:

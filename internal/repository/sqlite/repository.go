@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -18,11 +19,17 @@ type Repository struct {
 }
 
 func Open(path string) (*Repository, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve database path: %w", err)
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("create database directory: %w", err)
 	}
 
-	db, err := sql.Open("sqlite", path)
+	options := url.Values{"_pragma": {"busy_timeout(5000)", "foreign_keys(1)"}}
+	dsn := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: options.Encode()}
+	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
 		return nil, err
 	}
@@ -33,6 +40,10 @@ func Open(path string) (*Repository, error) {
 		db.Close()
 		return nil, err
 	}
+	if _, err := db.Exec("PRAGMA journal_mode = WAL"); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("enable SQLite WAL: %w", err)
+	}
 	return repository, nil
 }
 
@@ -40,18 +51,21 @@ func (r *Repository) Close() error {
 	return r.db.Close()
 }
 
-func (r *Repository) initializeSchema(ctx context.Context) error {
-	const schema = `
-PRAGMA foreign_keys = ON;
-PRAGMA journal_mode = WAL;
+func (r *Repository) Backup(ctx context.Context, destination string) error {
+	_, err := r.db.ExecContext(ctx, "VACUUM INTO ?", destination)
+	return err
+}
 
-CREATE TABLE IF NOT EXISTS sessions (
+func (r *Repository) initializeSchema(ctx context.Context) error {
+	const schemaVersion = 2
+	const schema = `
+CREATE TABLE sessions (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	name TEXT NOT NULL,
 	played_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS games (
+CREATE TABLE games (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
 	rule_revision TEXT,
@@ -60,17 +74,47 @@ CREATE TABLE IF NOT EXISTS games (
 	created_at TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS game_results (
+CREATE INDEX games_by_session ON games(session_id, created_at);
+
+CREATE TABLE game_results (
 	game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
 	position INTEGER NOT NULL,
 	player_name TEXT NOT NULL,
 	score INTEGER NOT NULL,
 	PRIMARY KEY (game_id, position)
 );`
-	if _, err := r.db.ExecContext(ctx, schema); err != nil {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var version int
+	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if version == schemaVersion {
+		return tx.Commit()
+	}
+	if version != 0 {
+		return fmt.Errorf("unsupported database schema version %d (expected %d)", version, schemaVersion)
+	}
+	var tables int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'sqlite_*'
+	`).Scan(&tables); err != nil {
+		return err
+	}
+	if tables > 0 {
+		return fmt.Errorf("unversioned database already contains tables; use a new v%d database", schemaVersion)
+	}
+	if _, err := tx.ExecContext(ctx, schema); err != nil {
 		return fmt.Errorf("initialize database schema: %w", err)
 	}
-	return nil
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (r *Repository) CreateSession(ctx context.Context, session domain.Session) (domain.Session, error) {

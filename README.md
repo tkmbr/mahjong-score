@@ -4,30 +4,94 @@
 
 ## 技術構成
 
-- Go 1.26（Dockerイメージは1.26.5に固定）
+- Go 1.26.11
 - SQLite
 - HTML / CSS / Vanilla JavaScript
 - Docker Compose
 
 フロントエンドにビルド工程はなく、静的ファイルはGoの実行ファイルに埋め込みます。
 
-## 起動
+## WSLで開発する
 
-Windows側のPowerShellでリポジトリのディレクトリを開き、WSL内のDockerを使用します。
-WSL内でDocker Engineが起動している必要があります。
+1. WSL 2のLinux側（`~/dev` など）にリポジトリを置きます。以下のコマンドはすべてWSLのシェルで、リポジトリのルートから実行します。
+2. WSL内に [Go 1.26.11](https://go.dev/dl/) を入れます。コンテナで確認するときは、WSLからDocker EngineとComposeプラグインを使えることを `docker compose version` と `docker compose ps` で確認します。
+3. テストを実行してから、開発サーバーを起動します。
 
-```powershell
-wsl docker compose up --build
+```bash
+go test ./...
+go run ./cmd/server
 ```
 
-ブラウザで <http://localhost:8080> を開きます。SQLiteデータはDockerボリュームに保存されます。
+ブラウザで <http://localhost:8080> を開きます。開発用DBは `data/mahjong-score-v2.db` に作成されます。Go、HTML、CSS、JavaScriptを編集したらサーバーを再起動します。
+
+### 配布用コンテナをローカルで確認する
+
+```bash
+docker compose -f compose.yaml -f compose.local.yaml up --build -d
+curl --fail http://127.0.0.1:8080/api/health
+docker compose -f compose.yaml -f compose.local.yaml down
+```
+
+先に開発サーバーを停止して8080番を空けます。ローカル用Composeはホストの `127.0.0.1` にだけポートを公開し、`mahjong-score-local` プロジェクトのSQLiteボリュームを使います。
 
 ### 日付・タイムゾーン
 
 - Composeとイメージは `TZ=Asia/Tokyo` を設定し、Goにタイムゾーンデータを組み込みます。サーバーログは日本時間です。
 - 画面の記録時刻と対局日の初期値は、端末の設定に関係なく日本時間です。
 - 新規記録・インポート時の記録日時とバックアップ出力日時はUTCを使用します。既存日時はオフセットを含めて解釈し、実際の時刻順に表示します。
-- DB・API・バックアップの形式は維持し、既存データの移行は行いません。
+
+## WSL上でCloudflare Access付きの公開試験をする
+
+TailscaleアプリなしでアクセスできるHTTPS URLを用意し、画面と全APIをCloudflare Accessで保護します。許可した利用者は編集・削除・インポート・エクスポートまで行えます。公開試験は `mahjong-score-trial` プロジェクトの新規DBで始めます。
+
+1. Cloudflareで管理する独自ドメインに `mahjong-trial.example.com` のような試験用ホスト名を決めます。[公開アプリの前提条件](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/)
+2. Zero Trustで **One-time PIN** を有効にし、公開ホスト名全体を対象に **Self-hosted** のAccessアプリを作成します。Allowポリシーには試験参加者のメールアドレスを個別に登録します。[ワンタイムコードの設定](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/one-time-pin/)
+3. ダッシュボードでリモート管理のTunnelを作成します。公開ホスト名のサービスを `http://app:8080` に設定し、**Protect with Access** を有効にして手順2のアプリを選びます。HTTP Host Headerは既定のままにします。Tunnelのコネクタ用トークンを控えます。[Tunnelとトークン検証の設定](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/#3-validate-the-access-token)
+4. WSLでトークンを権限600のファイルに保存し、Composeを起動します。トークンを入力しても画面には表示されません。
+
+   ```bash
+   install -d -m 700 .secrets
+   read -rsp 'Cloudflare Tunnel token: ' tunnel_token
+   printf '\n'
+   (umask 077; printf '%s' "$tunnel_token" > .secrets/cloudflared-token)
+   unset tunnel_token
+   chmod 600 .secrets/cloudflared-token
+   export TUNNEL_UID="$(id -u)" TUNNEL_GID="$(id -g)"
+   docker compose -f compose.yaml -f compose.tunnel.yaml up --build -d
+   docker compose -f compose.yaml -f compose.tunnel.yaml logs --tail=30 cloudflared
+   ```
+
+   `cloudflared` はトークンファイルの所有ユーザーのUID/GIDで実行します。Goと `cloudflared` はCompose内のネットワークで接続し、ホストにアプリのポートを公開しません。
+
+5. 未ログインのブラウザで公開URLと `/api/sessions` を開き、どちらもAccessに誘導されることを確認します。許可済みアドレスでログインし、試験データの作成・削除まで確認します。
+6. 試験を終えたら `docker compose -f compose.yaml -f compose.tunnel.yaml down` で停止します。コマンドは手順4でUID/GIDを設定したシェルで実行します。常時公開する場合は、同じ構成を常時稼働のLinuxホストに置けます。[WSLのサービス稼働仕様](https://learn.microsoft.com/en-us/windows/wsl/systemd/)
+
+## v2のDBとバックアップ
+
+- v2は新規DBで始めます。Goは初回にスキーマバージョン `2` を記録し、バージョンなしの既存DBにテーブルがある場合は起動時にエラーを出します。Composeのボリューム名にはプロジェクト名と `mahjong-data-v2` が入ります。
+- JSONインポートは既存の形式番号1と2に対応します。v1で記録したデータを引き継ぐ場合は、旧アプリからJSONをエクスポートしてv2へ取り込めます。v2で同じJSONを複数回取り込むと、記録もその回数分追加されます。
+- 起動中のComposeからSQLiteのスナップショットを取れます。保存先には公開ホストと別のストレージを指定し、常時運用では同じコマンドを定期実行します。第2引数が対象のComposeプロジェクト名です。
+
+  ```bash
+  bash scripts/backup.sh /path/to/backup-storage mahjong-score-trial
+  ```
+
+  常時稼働するホストで毎日4時に取る `crontab` の例です。絶対パスとプロジェクト名を実環境に合わせます。
+
+  ```cron
+  0 4 * * * /usr/bin/bash /path/to/mahjong-score/scripts/backup.sh /path/to/backup-storage mahjong-score-v2
+  ```
+
+  復元を確認するには、スナップショットのコピーを開発側で開きます。
+
+  ```bash
+  snapshot=/path/to/backup-storage/mahjong-score-YYYYMMDDTHHMMSSZ-XXXXXX.db
+  mkdir -p data
+  cp -- "$snapshot" data/restore-test.db
+  ADDR=127.0.0.1:8081 DATABASE_PATH=data/restore-test.db go run ./cmd/server
+  ```
+
+  <http://localhost:8081> で記録を確認できます。
 
 ## Tailscale経由で共有する
 
@@ -36,7 +100,7 @@ wsl docker compose up --build
 
 ### 1. Tailscale Serveを開始する
 
-アプリを`localhost:8080`で起動した状態で、アプリを実行しているマシン上から次を実行します。
+上記のローカル用Composeでアプリを `localhost:8080` に起動し、そのポートに到達できるTailscaleノード上で次を実行します。
 
 ```bash
 tailscale serve --bg 8080
@@ -154,35 +218,12 @@ curl --connect-timeout 5 http://<machine-name>.<tailnet-name>.ts.net:8080
 ssh <machine-name>.<tailnet-name>.ts.net
 ```
 
-Grantはネットワーク接続を制限するもので、Webアプリ内のユーザー認証にはなりません。
-機密性の高いデータを扱う場合は、後述の`oauth2-proxy`などアプリケーション層の認証も
-追加します。
+Grantはネットワーク接続を許可します。接続を許可された利用者はアプリの全操作を行えます。
 
 ### 5. Serveを停止する
 
 ```bash
 tailscale serve off
-```
-
-## 開発コマンド
-
-```powershell
-wsl docker compose build
-wsl sh -lc 'docker run --rm -v "$PWD:/src" -w /src golang:1.26.5-bookworm go test ./...'
-wsl docker compose down
-```
-
-テストは公式Goイメージ内で実行するため、Windows側にGoをインストールする必要はありません。
-ローカルでGoコマンドを直接実行する場合はGo 1.26が必要です。Go 1.21以降の
-`GOTOOLCHAIN=auto`（デフォルト）を利用している環境では、必要なGo 1.26
-ツールチェーンが自動的にダウンロードされます。インストール済みのGo自体の
-バージョンは変更されません。
-
-開発中にSQLiteのスキーマを変更した場合は、migrationを行わずボリュームを作り直します。
-
-```powershell
-wsl docker compose down --volumes
-wsl docker compose up --build
 ```
 
 ## 現在のMVP
@@ -200,44 +241,13 @@ wsl docker compose up --build
 ウマ・オカなどのルール計算は行わず、入力値をそのまま保存します。
 4人分のスコアは、合計が`0`になる必要があります。
 
+## 保存・削除が遅いとき
+
+1. ブラウザの開発者ツールのNetworkで、保存・削除（`POST` / `PUT` / `DELETE`）と、その後の一覧取得（`GET`）の所要時間を個別に見ます。
+2. 対応するGoログの `duration=` と比べます。Go側も遅い場合は、処理やSQLiteの待ち時間を調べます。同じデータでローカル接続と公開URLを比べ、公開URLでだけ遅ければ経路やプロキシを調べます。
+3. Tailscale Serveを利用中なら、遅かった端末で `tailscale status` または `tailscale ping` を実行し、公開元との接続が `direct` かリレー経由か確認します。通信が完了した後に画面の反映が遅ければ、ブラウザの描画時間を調べます。[Tailscaleの接続方式](https://tailscale.com/docs/reference/connection-types)
+
 ## 今後の開発候補
 
-### 認証・認可
-
-現在はTailscale内での利用のみを想定していますが、アプリ自体には認証・認可機能がありません。
-今後は、アプリの前段に`oauth2-proxy`を配置し、OIDC対応の認証プロバイダーへ
-ログインを委譲する構成を第一候補とします。
-
-想定する構成は次のとおりです。
-
-```text
-ブラウザ
-  -> Tailscale Serve
-  -> oauth2-proxy
-  -> Mahjong Score
-```
-
-- Mahjong Scoreのポートはホストへ直接公開せず、Docker内部からのみ接続可能にする
-- `oauth2-proxy`が認証済みリクエストだけをアプリへ転送する
-- Go側でも認証済みユーザーのヘッダーを検証し、直接アクセスを拒否する
-- 一般利用者と管理者を分け、削除・インポート・エクスポートなどの権限を制御する
-- 操作ログに認証済みユーザーを記録する
-- OIDCクライアントシークレットやCookie暗号鍵はGitで管理しない
-
-パスワードをアプリで保持せずに済むよう、認証プロバイダーにはパスキー
-（WebAuthn）対応のサービスを利用します。パスキーの登録、署名検証、紛失時の復旧は
-認証プロバイダーへ委譲し、Mahjong ScoreはOIDCの認証結果のみを利用する方針です。
-
-将来、外部の認証プロバイダーへ依存しないことが要件になった場合は、
-Go用のWebAuthnライブラリを使用した直接実装も検討します。その場合は、固定したHTTPS
-ドメイン、RP IDとOriginの厳密な検証、複数パスキー、セッション管理、CSRF対策、
-招待制のユーザー登録、アカウント復旧手段をあわせて設計する必要があります。
-
-### 公開範囲と堅牢化
-
-- Dockerの公開先をlocalhostに限定し、Tailscale Serve経由でのみアクセス可能にする
-- Tailscale Grantsでアクセス可能なユーザーと端末を限定する
-- HTTPサーバーにRead、Write、Idleの各タイムアウトを設定する
 - 名前・スコア・インポート件数に実用的な上限を設ける
-- SQLiteデータの定期バックアップを用意する
 - Content Security Policyなどのセキュリティヘッダーを追加する

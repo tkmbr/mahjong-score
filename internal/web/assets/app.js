@@ -1,9 +1,17 @@
 const appTimeZone = "Asia/Tokyo";
+const japanDateFormatter = new Intl.DateTimeFormat("en-US", {
+  timeZone: appTimeZone, year: "numeric", month: "2-digit", day: "2-digit",
+});
+const gameTimeFormatter = new Intl.DateTimeFormat("ja-JP", {
+  timeZone: appTimeZone, hour: "2-digit", minute: "2-digit",
+});
+const gameDateTimeFormatter = new Intl.DateTimeFormat("ja-JP", {
+  timeZone: appTimeZone, year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit",
+});
 
 function japanDate(date = new Date()) {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: appTimeZone, year: "numeric", month: "2-digit", day: "2-digit",
-  }).formatToParts(date);
+  const parts = japanDateFormatter.formatToParts(date);
   const value = type => parts.find(part => part.type === type).value;
   return `${value("year")}-${value("month")}-${value("day")}`;
 }
@@ -196,19 +204,8 @@ function renderGameTime(createdAt) {
   const date = new Date(createdAt);
   if (Number.isNaN(date.getTime())) return '<span class="game-time">—</span>';
 
-  const time = new Intl.DateTimeFormat("ja-JP", {
-    timeZone: appTimeZone,
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(date);
-  const fullDate = new Intl.DateTimeFormat("ja-JP", {
-    timeZone: appTimeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(date);
+  const time = gameTimeFormatter.format(date);
+  const fullDate = gameDateTimeFormatter.format(date);
   return `<time class="game-time" datetime="${escapeHTML(createdAt)}" title="${escapeHTML(fullDate)}">${time}</time>`;
 }
 function ruleCitationKey(citation) {

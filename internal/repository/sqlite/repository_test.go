@@ -2,12 +2,68 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/tkmbr/mahjong-score/internal/domain"
 )
+
+func TestOpenRejectsUnversionedDatabaseWithTables(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE TABLE sessions(id INTEGER PRIMARY KEY)"); err != nil {
+		t.Fatal(err)
+	}
+	repository, err := Open(path)
+	if err == nil {
+		repository.Close()
+		t.Fatal("Open accepted an unversioned database")
+	}
+	if !strings.Contains(err.Error(), "unversioned database") {
+		t.Fatal(err)
+	}
+	var version int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 0 {
+		t.Fatalf("original schema version = %d, err=%v", version, err)
+	}
+}
+
+func TestBackupPreservesSchemaAndRecords(t *testing.T) {
+	dir := t.TempDir()
+	repository, err := Open(filepath.Join(dir, "live with space.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	ctx := context.Background()
+	session, err := repository.CreateSession(ctx, domain.Session{Name: "バックアップ確認", PlayedAt: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := filepath.Join(dir, "snapshot.db")
+	if err := repository.Backup(ctx, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := repository.DeleteSession(ctx, session.ID); err != nil || !deleted {
+		t.Fatalf("DeleteSession() = (%v, %v)", deleted, err)
+	}
+	restored, err := Open(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	sessions, err := restored.ListSessions(ctx)
+	if err != nil || len(sessions) != 1 || sessions[0].ID != session.ID {
+		t.Fatalf("restored sessions = %v, err=%v", sessions, err)
+	}
+}
 
 func TestListGamesWithMixedTimezones(t *testing.T) {
 	r, err := Open(filepath.Join(t.TempDir(), "test.db"))
