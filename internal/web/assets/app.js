@@ -17,8 +17,15 @@ function japanDate(date = new Date()) {
 }
 
 const sessionSelect = document.querySelector("#session-select");
+const newSessionButton = document.querySelector("#new-session-button");
+const editSessionButton = document.querySelector("#edit-session-button");
+const deleteSessionButton = document.querySelector("#delete-session-button");
+const sessionActionMessage = document.querySelector("#session-action-message");
+const sessionListMessage = document.querySelector("#session-list-message");
 const importButton = document.querySelector("#import-button");
 const importFile = document.querySelector("#import-file");
+const importDialog = document.querySelector("#import-dialog");
+const importSummary = document.querySelector("#import-summary");
 const backupMessage = document.querySelector("#backup-message");
 const sessionActions = document.querySelector("#session-actions");
 const scorePanel = document.querySelector("#score-panel");
@@ -26,15 +33,25 @@ const scorePanelMode = document.querySelector("#score-panel-mode");
 const scorePanelTitle = document.querySelector("#score-panel-title");
 const historyPanel = document.querySelector("#history-panel");
 const scoreForm = document.querySelector("#score-form");
+const scoreControls = document.querySelector("#score-controls");
 const scoreInputs = document.querySelector("#score-inputs");
+const playerNameOptions = document.querySelector("#player-names");
 const scoreTotal = document.querySelector("#score-total");
 const gameTypeHint = document.querySelector("#game-type-hint");
 const formMessage = document.querySelector("#form-message");
 const gamesContainer = document.querySelector("#games");
+const historyActionMessage = document.querySelector("#history-action-message");
+const historyLoadMessage = document.querySelector("#history-load-message");
+const retryHistoryButton = document.querySelector("#retry-history-button");
 const historyViewButtons = document.querySelectorAll("[data-history-view]");
 const tableOrderButton = document.querySelector("#table-order-button");
 const dialog = document.querySelector("#session-dialog");
 const sessionForm = document.querySelector("#session-form");
+const sessionNameInput = document.querySelector("#session-name");
+const sessionDateInput = document.querySelector("#session-date");
+const sessionMessage = document.querySelector("#session-message");
+const saveSessionButton = document.querySelector("#save-session-button");
+const closeDialogButton = document.querySelector("#close-dialog");
 const saveGameButton = document.querySelector("#save-game-button");
 const copyLatestGameButton = document.querySelector("#copy-latest-game");
 const cancelGameEditButton = document.querySelector("#cancel-game-edit");
@@ -47,6 +64,9 @@ let editingGameID = null;
 let editingSessionID = null;
 let playerNamesBeforeEdit = null;
 let ruleCitationBeforeEdit = null;
+let mutationInProgress = false;
+let sessionsRequest = 0;
+let gamesRequest = null;
 const savedHistoryView = localStorage.getItem("history-view");
 let historyView = ["tiles", "table", "chart"].includes(savedHistoryView) ? savedHistoryView : "tiles";
 let tableOrder = localStorage.getItem("table-order") === "desc" ? "desc" : "asc";
@@ -56,18 +76,22 @@ for (let index = 0; index < 4; index += 1) {
     <div class="score-entry">
       <label>
         <span>プレイヤー ${index + 1}</span>
-        <input name="player-${index}" autocomplete="off" placeholder="名前">
+        <input name="player-${index}" list="player-names" autocomplete="off" placeholder="名前">
       </label>
       <div class="score-field">
         <span>スコア</span>
-        <div class="score-input-group">
-          <input id="score-${index}" name="score-${index}" type="number" inputmode="numeric" required value="0" aria-label="プレイヤー ${index + 1}の1000点単位のスコア">
-          <button type="button" class="score-sign-button" data-score-sign="${index}" tabindex="-1" aria-controls="score-${index}" aria-label="プレイヤー ${index + 1}のスコアのプラスとマイナスを切り替える">±</button>
+        <input id="score-${index}" name="score-${index}" type="number" inputmode="numeric" required value="0" aria-label="プレイヤー ${index + 1}の1000点単位のスコア">
+        <div class="score-adjustments">
+          <button type="button" data-score-index="${index}" data-score-delta="-10" aria-controls="score-${index}" aria-label="プレイヤー ${index + 1}のスコアを10減らす">−10</button>
+          <button type="button" data-score-index="${index}" aria-controls="score-${index}" aria-label="プレイヤー ${index + 1}のスコアのプラスとマイナスを切り替える">±</button>
+          <button type="button" data-score-index="${index}" data-score-delta="10" aria-controls="score-${index}" aria-label="プレイヤー ${index + 1}のスコアを10増やす">+10</button>
         </div>
       </div>
     </div>
   `);
 }
+
+const scoreFields = [...scoreInputs.querySelectorAll('input[name^="score-"]')];
 
 addRuleCitationOption({
   revision: "8baf4cb3b3861d89badfd53424a6d5cce73e904e",
@@ -79,14 +103,72 @@ async function api(path, options = {}) {
   const response = await fetch(path, {
     ...options,
     headers: {"Content-Type": "application/json", ...options.headers},
+  }).catch(error => {
+    if (error.name === "AbortError") throw error;
+    throw new Error("通信に失敗しました。接続を確認してください。");
   });
-  const body = response.status === 204 ? null : await response.json();
-  if (!response.ok) throw new Error(body.error || "通信に失敗しました");
+  if (response.status === 204) return null;
+  const body = await response.json().catch(() => {
+    throw new Error("サーバーからの応答を読み取れませんでした。");
+  });
+  if (!response.ok) throw new Error(body?.error || "通信に失敗しました。");
   return body;
 }
 
-async function loadSessions(selectedID = "") {
-  currentSessions = await api("/api/sessions");
+function showMessage(element, message, isError = false) {
+  element.textContent = message;
+  element.hidden = !message;
+  element.classList.toggle("is-error", isError);
+}
+
+function updateControls() {
+  const loadingHistory = gamesRequest !== null;
+  const historyBusy = loadingHistory || mutationInProgress;
+  for (const control of [sessionSelect, newSessionButton, editSessionButton, deleteSessionButton,
+    sessionNameInput, sessionDateInput, saveSessionButton, closeDialogButton, importButton, scoreControls,
+    ruleCitationSelect]) {
+    control.disabled = mutationInProgress;
+  }
+  for (const button of [tableOrderButton, ...historyViewButtons,
+    ...gamesContainer.querySelectorAll("[data-edit-game], [data-delete-game]")]) {
+    button.disabled = historyBusy || !retryHistoryButton.hidden;
+  }
+  retryHistoryButton.disabled = historyBusy;
+  saveGameButton.disabled = historyBusy;
+  copyLatestGameButton.disabled = historyBusy || editingGameID !== null || currentGames.length === 0;
+}
+
+async function runMutation(message, pendingText, operation) {
+  if (mutationInProgress) return;
+  mutationInProgress = true;
+  updateControls();
+  showMessage(message, pendingText);
+  try {
+    await operation();
+  } catch (error) {
+    showMessage(message, error.message, true);
+  } finally {
+    mutationInProgress = false;
+    updateControls();
+  }
+}
+
+async function loadSessions(selectedID = sessionSelect.value) {
+  const request = ++sessionsRequest;
+  showMessage(sessionListMessage, "");
+  try {
+    const sessions = await api("/api/sessions");
+    if (request !== sessionsRequest) return;
+    currentSessions = sessions;
+    updateSessionOptions(selectedID);
+  } catch (error) {
+    if (request !== sessionsRequest) return;
+    showMessage(sessionListMessage, `対局日の一覧を読み込めませんでした。${error.message} ページを開き直して再読み込みできます。`, true);
+  }
+}
+
+function updateSessionOptions(selectedID) {
+  const previousID = sessionSelect.value;
   sessionSelect.innerHTML = '<option value="">対局日を選択してください</option>';
   for (const session of currentSessions) {
     const option = document.createElement("option");
@@ -94,26 +176,71 @@ async function loadSessions(selectedID = "") {
     option.textContent = `${session.name}（${session.playedAt.slice(0, 10)}）`;
     sessionSelect.append(option);
   }
-  if (selectedID) {
-    sessionSelect.value = String(selectedID);
-    await selectSession();
-  }
+  const nextID = String(selectedID);
+  sessionSelect.value = currentSessions.some(session => String(session.id) === nextID) ? nextID : "";
+  if (sessionSelect.value !== previousID) selectSession();
 }
 
-async function selectSession() {
+function selectSession() {
+  gamesRequest?.abort();
+  gamesRequest = null;
+  clearHistory();
+  showMessage(historyActionMessage, "");
+  showMessage(historyLoadMessage, "");
+  retryHistoryButton.hidden = true;
   const active = Boolean(sessionSelect.value);
   scorePanel.hidden = !active;
   historyPanel.hidden = !active;
   sessionActions.hidden = !active;
-  cancelGameEdit();
-  if (active) await loadGames();
+  cancelGameEdit(false);
+  if (active) loadGames();
+}
+
+function clearHistory() {
+  currentGames = [];
+  gamesContainer.replaceChildren();
+  playerNameOptions.replaceChildren();
 }
 
 async function loadGames() {
-  currentGames = await api(`/api/sessions/${sessionSelect.value}/games`);
-  for (const game of currentGames) addRuleCitationOption(game.ruleCitation);
-  renderGames();
-  updateCopyLatestGameButton();
+  const sessionID = sessionSelect.value;
+  if (!sessionID) return;
+  gamesRequest?.abort();
+  const request = new AbortController();
+  gamesRequest = request;
+  showMessage(historyLoadMessage, "履歴を読み込み中…");
+  retryHistoryButton.hidden = true;
+  updateControls();
+
+  try {
+    const games = await api(`/api/sessions/${sessionID}/games`, {signal: request.signal});
+    if (gamesRequest !== request) return;
+    currentGames = games;
+    const names = new Set();
+    for (const game of games) {
+      addRuleCitationOption(game.ruleCitation);
+      for (const result of game.results) names.add(result.playerName);
+    }
+    const options = document.createDocumentFragment();
+    for (const name of names) {
+      const option = document.createElement("option");
+      option.value = name;
+      options.append(option);
+    }
+    playerNameOptions.replaceChildren(options);
+    renderGames();
+    showMessage(historyLoadMessage, "");
+  } catch (error) {
+    if (gamesRequest !== request) return;
+    clearHistory();
+    showMessage(historyLoadMessage, `履歴を読み込めませんでした。${error.message}`, true);
+    retryHistoryButton.hidden = false;
+  } finally {
+    if (gamesRequest === request) {
+      gamesRequest = null;
+      updateControls();
+    }
+  }
 }
 
 function renderGames() {
@@ -398,8 +525,7 @@ tableOrderButton.addEventListener("click", () => {
   renderGames();
 });
 function updateTotal() {
-  const total = [...scoreForm.querySelectorAll('input[name^="score-"]')]
-    .reduce((sum, input) => sum + Number(input.value || 0), 0);
+  const total = scoreFields.reduce((sum, input) => sum + Number(input.value || 0), 0);
   const playerCount = Array.from({length: 4}, (_, index) =>
     scoreForm.elements[`player-${index}`].value.trim()
   ).filter(Boolean).length;
@@ -424,45 +550,47 @@ function updateTotal() {
   }
 }
 
-function updateCopyLatestGameButton() {
-  copyLatestGameButton.disabled = editingGameID !== null || currentGames.length === 0;
-}
-
 scoreForm.addEventListener("input", updateTotal);
 scoreInputs.addEventListener("pointerup", event => {
   if (event.pointerType !== "touch" || !event.target.matches('input[name^="score-"]')) return;
   const input = event.target;
   setTimeout(() => input.select(), 0);
 });
-scoreInputs.addEventListener("keydown", event => {
-  if (event.key !== "Tab" || !event.target.matches('input[name^="score-"]')) return;
-  const inputs = [...scoreInputs.querySelectorAll('input[name^="score-"]')];
-  const currentIndex = inputs.indexOf(event.target);
-  const nextIndex = currentIndex + (event.shiftKey ? -1 : 1);
-  if (nextIndex < 0 || nextIndex >= inputs.length) return;
+scoreForm.addEventListener("keydown", event => {
+  if (event.key !== "Enter" || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+  if (event.repeat && event.target === saveGameButton) event.preventDefault();
+  const currentIndex = scoreFields.indexOf(event.target);
+  if (currentIndex === -1) return;
   event.preventDefault();
-  inputs[nextIndex].focus();
-  inputs[nextIndex].select();
+  if (event.repeat) return;
+  const nextIndex = currentIndex + (event.shiftKey ? -1 : 1);
+  const nextInput = scoreFields[nextIndex];
+  if (nextInput) {
+    nextInput.focus();
+    nextInput.select();
+  } else if (!event.shiftKey) {
+    saveGameButton.focus();
+  }
 });
 scoreInputs.addEventListener("click", event => {
-  const signButton = event.target.closest("[data-score-sign]");
-  if (!signButton) return;
-  const input = scoreForm.elements[`score-${signButton.dataset.scoreSign}`];
+  const button = event.target.closest("[data-score-index]");
+  if (!button || mutationInProgress) return;
+  const input = scoreFields[Number(button.dataset.scoreIndex)];
   const score = Number(input.value || 0);
-  input.value = String(-score);
-  input.focus();
+  const delta = button.dataset.scoreDelta;
+  input.value = String(delta === undefined ? -score : score + Number(delta));
   updateTotal();
 });
 copyLatestGameButton.addEventListener("click", () => {
   const latestGame = currentGames.at(-1);
-  if (!latestGame || editingGameID !== null) return;
+  if (copyLatestGameButton.disabled || !latestGame) return;
   for (let index = 0; index < 4; index += 1) {
     const result = latestGame.results[index];
     scoreForm.elements[`player-${index}`].value = result?.playerName ?? "";
     scoreForm.elements[`score-${index}`].value = String(result?.score ?? 0);
   }
   ruleCitationSelect.value = addRuleCitationOption(latestGame.ruleCitation);
-  formMessage.textContent = "最新の半荘結果をコピーしました。";
+  showMessage(formMessage, "最新の半荘結果をコピーしました。");
   updateTotal();
   const firstScoreInput = scoreForm.elements["score-0"];
   firstScoreInput.focus();
@@ -470,27 +598,30 @@ copyLatestGameButton.addEventListener("click", () => {
 });
 scoreForm.addEventListener("submit", async event => {
   event.preventDefault();
-  formMessage.textContent = "";
+  if (saveGameButton.disabled || !sessionSelect.value) return;
   const wasEditing = editingGameID !== null;
   const results = Array.from({length: 4}, (_, index) => ({
     playerName: scoreForm.elements[`player-${index}`].value,
     score: Number(scoreForm.elements[`score-${index}`].value),
   }));
   const ruleCitation = ruleCitations.get(ruleCitationSelect.value) ?? null;
-  try {
-    const path = editingGameID
-      ? `/api/sessions/${sessionSelect.value}/games/${editingGameID}`
-      : `/api/sessions/${sessionSelect.value}/games`;
+  const path = wasEditing
+    ? `/api/sessions/${sessionSelect.value}/games/${editingGameID}`
+    : `/api/sessions/${sessionSelect.value}/games`;
+  await runMutation(formMessage, wasEditing ? "更新中…" : "保存中…", async () => {
     await api(path, {
-      method: editingGameID ? "PUT" : "POST",
+      method: wasEditing ? "PUT" : "POST",
       body: JSON.stringify({ruleCitation, results}),
     });
-    if (wasEditing) cancelGameEdit();
-    formMessage.textContent = wasEditing ? "更新しました。" : "保存しました。";
+    if (wasEditing) {
+      cancelGameEdit();
+    } else {
+      for (const input of scoreFields) input.value = "0";
+      updateTotal();
+    }
+    showMessage(formMessage, wasEditing ? "更新しました。" : "保存しました。");
     await loadGames();
-  } catch (error) {
-    formMessage.textContent = error.message;
-  }
+  });
 });
 
 function startGameEdit(gameID) {
@@ -517,14 +648,14 @@ function startGameEdit(gameID) {
   ruleCitationSelect.value = addRuleCitationOption(game.ruleCitation);
   saveGameButton.textContent = "変更を保存";
   cancelGameEditButton.hidden = false;
-  updateCopyLatestGameButton();
-  formMessage.textContent = "";
+  updateControls();
+  showMessage(formMessage, "");
   updateTotal();
   scorePanel.scrollIntoView({behavior: "smooth", block: "start"});
 }
 
-function cancelGameEdit() {
-  const namesToRestore = editingGameID !== null ? playerNamesBeforeEdit : null;
+function cancelGameEdit(restoreDraft = true) {
+  const namesToRestore = restoreDraft && editingGameID !== null ? playerNamesBeforeEdit : null;
   editingGameID = null;
   playerNamesBeforeEdit = null;
   scorePanel.classList.remove("is-editing");
@@ -532,19 +663,21 @@ function cancelGameEdit() {
   scorePanelTitle.textContent = "半荘結果を入力";
   saveGameButton.textContent = "半荘を保存";
   cancelGameEditButton.hidden = true;
-  updateCopyLatestGameButton();
   for (let index = 0; index < 4; index += 1) {
     scoreForm.elements[`player-${index}`].value = namesToRestore?.[index] ?? "";
     scoreForm.elements[`score-${index}`].value = "0";
   }
-  ruleCitationSelect.value = ruleCitationBeforeEdit ?? "";
+  ruleCitationSelect.value = restoreDraft ? ruleCitationBeforeEdit ?? "" : "";
   ruleCitationBeforeEdit = null;
-  formMessage.textContent = "";
+  showMessage(formMessage, "");
   updateTotal();
+  updateControls();
 }
 
-cancelGameEditButton.addEventListener("click", cancelGameEdit);
+cancelGameEditButton.addEventListener("click", () => cancelGameEdit());
+retryHistoryButton.addEventListener("click", () => loadGames());
 gamesContainer.addEventListener("click", async event => {
+  if (mutationInProgress || gamesRequest) return;
   const editButton = event.target.closest("[data-edit-game]");
   if (editButton) {
     startGameEdit(Number(editButton.dataset.editGame));
@@ -554,21 +687,21 @@ gamesContainer.addEventListener("click", async event => {
   if (!deleteButton) return;
   const gameID = Number(deleteButton.dataset.deleteGame);
   if (!confirm("この半荘結果を削除しますか？")) return;
-  try {
+  await runMutation(historyActionMessage, "削除中…", async () => {
     await api(`/api/sessions/${sessionSelect.value}/games/${gameID}`, {method: "DELETE"});
     if (editingGameID === gameID) cancelGameEdit();
+    showMessage(historyActionMessage, "半荘を削除しました。");
     await loadGames();
-  } catch (error) {
-    formMessage.textContent = error.message;
-  }
+  });
 });
 
-document.querySelector("#new-session-button").addEventListener("click", () => {
+newSessionButton.addEventListener("click", () => {
   editingSessionID = null;
   sessionForm.reset();
   document.querySelector("#session-dialog-title").textContent = "対局日を作成";
-  document.querySelector("#save-session-button").textContent = "作成する";
-  document.querySelector("#session-date").value = japanDate();
+  saveSessionButton.textContent = "作成する";
+  sessionDateInput.value = japanDate();
+  showMessage(sessionMessage, "");
   dialog.showModal();
 });
 
@@ -580,73 +713,104 @@ importButton.addEventListener("click", () => {
 importFile.addEventListener("change", async () => {
   const file = importFile.files[0];
   if (!file) return;
-  backupMessage.hidden = false;
-  backupMessage.classList.remove("is-error");
-  backupMessage.textContent = "インポートしています…";
-  importButton.disabled = true;
-  try {
+  await runMutation(backupMessage, "バックアップを確認中…", async () => {
+    const counts = await readBackupCounts(file);
+    importSummary.textContent = `${file.name}から対局日 ${counts.sessions}件、半荘結果 ${counts.games}件を追加します。`;
+    importDialog.returnValue = "";
+    const closed = new Promise(resolve => importDialog.addEventListener("close", resolve, {once: true}));
+    importDialog.showModal();
+    await closed;
+    if (importDialog.returnValue !== "import") {
+      showMessage(backupMessage, "");
+      return;
+    }
+
+    showMessage(backupMessage, "インポートしています…");
     const result = await api("/api/import", {
       method: "POST",
       body: file,
     });
-    backupMessage.textContent =
-      `対局日 ${result.sessions}件、半荘結果 ${result.games}件をインポートしました。`;
-    await loadSessions(sessionSelect.value);
-  } catch (error) {
-    backupMessage.classList.add("is-error");
-    backupMessage.textContent = error.message;
-  } finally {
-    importButton.disabled = false;
-  }
+    showMessage(backupMessage, `対局日 ${result.sessions}件、半荘結果 ${result.games}件を追加しました。`);
+    await loadSessions();
+  });
 });
-document.querySelector("#close-dialog").addEventListener("click", () => dialog.close());
-sessionSelect.addEventListener("change", selectSession);
+
+async function readBackupCounts(file) {
+  if (file.size > 10 * 1024 * 1024) {
+    throw new Error("10 MiB以下のバックアップを選んでください。");
+  }
+  const backup = await file.text().then(JSON.parse).catch(() => {
+    throw new Error("バックアップファイルを読み込めませんでした。");
+  });
+  if (backup?.format !== "mahjong-score") {
+    throw new Error("Mahjong Scoreのバックアップファイルを選んでください。");
+  }
+  if (backup.version !== 2) {
+    throw new Error("形式番号2のバックアップを選んでください。");
+  }
+  const sessions = backup.sessions ?? [];
+  if (!Array.isArray(sessions) || sessions.some(session =>
+    !session || typeof session !== "object" || Array.isArray(session) ||
+    !Array.isArray(session.games ?? [])
+  )) {
+    throw new Error("バックアップファイルの形式が正しくありません。");
+  }
+  return {
+    sessions: sessions.length,
+    games: sessions.reduce((sum, session) => sum + (session.games?.length ?? 0), 0),
+  };
+}
+
+closeDialogButton.addEventListener("click", () => dialog.close());
+dialog.addEventListener("cancel", event => {
+  if (mutationInProgress) event.preventDefault();
+});
+sessionSelect.addEventListener("change", () => {
+  showMessage(sessionActionMessage, "");
+  selectSession();
+});
 
 sessionForm.addEventListener("submit", async event => {
   event.preventDefault();
-  const message = document.querySelector("#session-message");
-  message.textContent = "";
-  try {
-    const session = await api(editingSessionID ? `/api/sessions/${editingSessionID}` : "/api/sessions", {
-      method: editingSessionID ? "PUT" : "POST",
+  const wasEditing = editingSessionID !== null;
+  await runMutation(sessionMessage, wasEditing ? "更新中…" : "作成中…", async () => {
+    const session = await api(wasEditing ? `/api/sessions/${editingSessionID}` : "/api/sessions", {
+      method: wasEditing ? "PUT" : "POST",
       body: JSON.stringify({
-        name: document.querySelector("#session-name").value,
-        playedAt: document.querySelector("#session-date").value,
+        name: sessionNameInput.value,
+        playedAt: sessionDateInput.value,
       }),
     });
     sessionForm.reset();
     dialog.close();
+    showMessage(sessionActionMessage, wasEditing ? "対局日を更新しました。" : "対局日を作成しました。");
     await loadSessions(session.id);
-  } catch (error) {
-    message.textContent = error.message;
-  }
+  });
 });
 
-document.querySelector("#edit-session-button").addEventListener("click", () => {
+editSessionButton.addEventListener("click", () => {
   const session = currentSessions.find(item => item.id === Number(sessionSelect.value));
   if (!session) return;
   editingSessionID = session.id;
-  document.querySelector("#session-name").value = session.name;
-  document.querySelector("#session-date").value = session.playedAt.slice(0, 10);
+  sessionNameInput.value = session.name;
+  sessionDateInput.value = session.playedAt.slice(0, 10);
   document.querySelector("#session-dialog-title").textContent = "対局日を編集";
-  document.querySelector("#save-session-button").textContent = "変更を保存";
-  document.querySelector("#session-message").textContent = "";
+  saveSessionButton.textContent = "変更を保存";
+  showMessage(sessionMessage, "");
   dialog.showModal();
 });
 
-document.querySelector("#delete-session-button").addEventListener("click", async () => {
+deleteSessionButton.addEventListener("click", async () => {
+  if (mutationInProgress) return;
   const session = currentSessions.find(item => item.id === Number(sessionSelect.value));
   if (!session || !confirm(`「${session.name}」と、その半荘結果をすべて削除しますか？`)) return;
-  try {
+  await runMutation(sessionActionMessage, "削除中…", async () => {
     await api(`/api/sessions/${session.id}`, {method: "DELETE"});
-    sessionSelect.value = "";
-    scorePanel.hidden = true;
-    historyPanel.hidden = true;
-    sessionActions.hidden = true;
+    currentSessions = currentSessions.filter(item => item.id !== session.id);
+    updateSessionOptions("");
+    showMessage(sessionActionMessage, "対局日を削除しました。");
     await loadSessions();
-  } catch (error) {
-    alert(error.message);
-  }
+  });
 });
 
 function escapeHTML(value) {
@@ -655,7 +819,5 @@ function escapeHTML(value) {
   return element.innerHTML;
 }
 
-loadSessions().catch(error => {
-  document.body.insertAdjacentHTML("beforeend", `<p class="fatal-error">${escapeHTML(error.message)}</p>`);
-});
+loadSessions();
 updateTotal();
