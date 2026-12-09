@@ -29,10 +29,10 @@ go run ./cmd/server
 ### 配布用コンテナをローカルで確認する
 
 ```bash
-docker compose -p mahjong-score-local run --build --rm --publish 127.0.0.1:8080:8080 app
+docker compose up --build -d
 ```
 
-先に開発サーバーを停止して8080番を空けます。別のWSLシェルから `curl --fail http://127.0.0.1:8080/api/health` で確認し、起動したシェルで `Ctrl+C` を押して停止します。コンテナは終了時に削除され、`mahjong-score-local` プロジェクトのSQLiteボリュームは次回の確認にも使えます。
+先に開発サーバーを停止して8080番を空けます。Composeはローカル用の `compose.override.yaml` を自動で読み込みます。ブラウザで <http://localhost:8080> を開くか、WSLから `curl --fail http://127.0.0.1:8080/api/health` で確認します。`docker compose down` で停止しても、`mahjong-score-local` プロジェクトのSQLiteボリュームは次回の確認にも使えます。
 
 ### 日付・タイムゾーン
 
