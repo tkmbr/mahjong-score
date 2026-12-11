@@ -11,7 +11,7 @@
 
 フロントエンドにビルド工程はなく、静的ファイルはGoの実行ファイルに埋め込みます。
 
-開発環境、LAN共有の通信経路、データの保存先を図で確認できます。[Mahjong Score v2 構成図](docs/architecture.md)
+開発環境、Tailscaleでの通信経路、データの保存先を図で確認できます。[Mahjong Score v2 構成図](docs/architecture.md)
 
 ## WSLで開発する
 
@@ -40,27 +40,28 @@ docker compose up --build -d
 - 画面の記録時刻と対局日の初期値は、端末の設定に関係なく日本時間です。
 - バックアップに含まれる記録日時はオフセットを含めて解釈します。半荘の記録日時はUTCで保存し、実際の時刻順に表示します。
 
-## WindowsのCaddyでLAN共有する
+## WindowsのTailscaleで共有する
 
-信頼できる自宅LANで、同じWi-Fiの参加者がブラウザから対局を記録できます。HTTPで接続し、接続できる端末はログインなしで閲覧・編集・削除できます。ローカル確認と同じ対局データを使います。
+参加者に渡す資料は[スマホで対局に参加する](docs/participants.md)です。参加者はTailscaleに接続し、ブラウザでローカル版と同じ対局データを開きます。Windowsファイアウォールにアプリ用の受信規則を追加する必要はありません。
 
-1. WSLで上記の `docker compose up --build -d` を実行します。Windowsのブラウザで <http://127.0.0.1:8080/api/health> を開き、アプリの応答を確認します。
-2. Windowsに [Caddy](https://caddyserver.com/docs/install#windows) を用意します。PowerShellで `ipconfig` を実行し、利用するLANアダプターのIPv4アドレスを確認します。
-3. Windowsのネットワークを信頼できるプライベートネットワークに設定し、管理者PowerShellで次の受信ルールを一度だけ追加します。ルーター側のポート転送は不要です。
+### 初回の準備
+
+1. ホストのWindowsにTailscaleをインストールし、自分のアカウントで接続します。移行前のCaddyを手動で起動している場合は、そのウィンドウで `Ctrl+C` を押して旧経路を終了します。
+2. Tailscale管理画面の **Users** から参加者を一般メンバーとして招待します。招待先はこのPCが参加しているネットワーク（tailnet）です。参加者にホストのTCP 8443への接続を許可してください。既存のtailnetに招待する場合は、他の端末やサービスに対しても現在のアクセスルールが適用されます。[ユーザー招待](https://tailscale.com/kb/1271/invite-any-user)・[アクセス制御](https://tailscale.com/kb/1018/acls)
+3. WindowsのPowerShellで `tailscale serve status` を実行し、このアプリに使うHTTPSの8443番が空いていることを確認します。
+
+### 対局時の起動と停止
+
+1. WSLのリポジトリで `docker compose up -d` を実行します。コード変更を取り込んだときは `docker compose up --build -d` を使います。
+2. **WindowsのPowerShell** でリポジトリのフォルダーを開き、次を実行します。スクリプトはアプリの応答を確かめてから、Tailscale内にHTTPSの入口を作ります。
 
    ```powershell
-   New-NetFirewallRule -DisplayName "Mahjong Score LAN" -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8081 -Profile Private -RemoteAddress LocalSubnet
+   .\scripts\serve.ps1
    ```
 
-4. 通常のPowerShellで、リポジトリの [Caddyfile](Caddyfile) があるフォルダー（WSLのリポジトリはエクスプローラーの「Linux」から開けます）へ移動します。次のIPを手順2の値に置き換えて起動します。
-
-   ```powershell
-   $env:MAHJONG_LAN_IP = "192.168.1.20"
-   caddy run --config Caddyfile
-   ```
-
-5. PCを起動したまま、同じWi-Fiのスマホで `http://192.168.1.20:8081`（上と同じIP）を開きます。半荘を入力し、ページを再読み込みして記録を確認します。
-6. LAN共有を終えるにはCaddyのPowerShellで `Ctrl+C` を押します。アプリも停止する場合はWSLで `docker compose down` を実行します。
+   直接実行する場合は `tailscale serve --https=8443 http://127.0.0.1:8080` です。初回にHTTPSの有効化を求められたら、表示された設定リンクを開きます。[Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve)
+3. 出力にある **`https://…ts.net:8443`** を末尾のポート番号まで参加者に伝えます。参加者のスマホでURLを開き、テスト用の半荘を保存して再読み込みします。接続できる参加者は記録の編集・削除もできます。
+4. 共有中はPCを起動したままにします。共有の終了はPowerShellで `Ctrl+C`、アプリの停止はWSLで `docker compose down` です。次回も同じSQLiteボリュームを使います。
 
 ## v2のDBとバックアップ
 
@@ -107,7 +108,7 @@ docker compose up --build -d
 ## 保存・削除が遅いとき
 
 1. ブラウザの開発者ツールのNetworkで、保存・削除（`POST` / `PUT` / `DELETE`）と、その後の一覧取得（`GET`）の所要時間を個別に見ます。
-2. 対応するGoログの `duration=` と比べます。Go側も遅い場合は、処理やSQLiteの待ち時間を調べます。同じデータでローカル接続とLAN経由のURLを比べ、LAN経由のURLでだけ遅ければ経路やプロキシを調べます。
+2. 対応するGoログの `duration=` と比べます。Go側も遅い場合は、処理やSQLiteの待ち時間を調べます。同じデータでローカル接続とTailscale経由のURLを比べ、Tailscale経由のURLでだけ遅ければ経路やプロキシを調べます。
 3. 通信が完了した後に画面の反映が遅ければ、ブラウザの描画時間を調べます。
 
 ## 今後の開発候補

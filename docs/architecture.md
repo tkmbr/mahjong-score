@@ -1,17 +1,17 @@
 # Mahjong Score v2 構成図
 
-WSL 2で開発し、LAN共有では同じGoアプリをDocker Composeで動かします。Goの実行ファイルにHTML・CSS・JavaScriptを埋め込み、画面とAPIの両方を配信します。対局データはSQLiteに保存します。
+WSL 2で開発し、Tailscale共有では同じGoアプリをDocker Composeで動かします。Goの実行ファイルにHTML・CSS・JavaScriptを埋め込み、画面とAPIの両方を配信します。対局データはSQLiteに保存します。
 
-## LAN共有の通信経路
+## Tailscale共有の通信経路
 
 ```mermaid
 flowchart LR
-    browser["参加者のブラウザ"] -->|LAN内のHTTP・8081番| caddy["WindowsのCaddy"]
-    caddy -->|127.0.0.1:8080| app["WSL 2のCompose・app"]
+    browser["参加者のブラウザ"] -->|Tailscale内のHTTPS・8443番| serve["WindowsのTailscale Serve"]
+    serve -->|127.0.0.1:8080| app["WSL 2のCompose・app"]
     app <-->|読み書き| db[("SQLite・/data/mahjong-score.db")]
 ```
 
-CaddyはWindowsのLANアドレスで待ち受けます。アプリはループバックにポートを公開し、画面とAPIの両方を配信します。[LAN共有の手順](../README.md#windowsのcaddyでlan共有する) · [Caddyfile](../Caddyfile)
+WindowsのTailscale Serveが参加者からのHTTPSリクエストを受け、画面とAPIを同じGoアプリへ転送します。[起動手順](../README.md#windowsのtailscaleで共有する)
 
 ## WSLでのローカル開発
 
@@ -42,7 +42,7 @@ flowchart LR
 | 動かし方 | SQLiteの保存先 |
 | --- | --- |
 | `go run` で開発 | `data/mahjong-score-v2.db` |
-| Dockerでローカル確認・LAN共有 | `mahjong-score-local_mahjong-data-v2` ボリューム |
+| Dockerでローカル確認・Tailscale共有 | `mahjong-score-local_mahjong-data-v2` ボリューム |
 
 ```mermaid
 flowchart LR
