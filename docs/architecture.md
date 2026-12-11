@@ -1,36 +1,17 @@
 # Mahjong Score v2 構成図
 
-WSL 2で開発し、公開試験では同じGoアプリをDocker Composeで動かします。Goの実行ファイルにHTML・CSS・JavaScriptを埋め込み、画面とAPIの両方を配信します。対局データはSQLiteに保存します。
+WSL 2で開発し、LAN共有では同じGoアプリをDocker Composeで動かします。Goの実行ファイルにHTML・CSS・JavaScriptを埋め込み、画面とAPIの両方を配信します。対局データはSQLiteに保存します。
 
-## 公開試験の通信経路
+## LAN共有の通信経路
 
 ```mermaid
-flowchart TB
-    browser["利用者のブラウザ"]
-
-    subgraph edge["Cloudflare"]
-        access["Cloudflare Access<br/>許可済みメールアドレスとワンタイムコード"]
-        tunnel["Cloudflare Tunnel"]
-        access -->|認証済みリクエスト| tunnel
-    end
-
-    subgraph wsl["WSL 2"]
-        subgraph trial["Docker Compose · mahjong-score-trial"]
-            connector["cloudflared<br/>Accessトークンを検証"]
-            app["app · Go HTTPサーバー<br/>埋め込み画面とAPI"]
-            db[("SQLite · /data/mahjong-score.db<br/>名前付きボリューム")]
-            connector -->|HTTP app:8080| app
-            app <-->|読み書き| db
-        end
-    end
-
-    browser -->|公開HTTPS URL| access
-    tunnel -->|確立済みのトンネル| connector
+flowchart LR
+    browser["参加者のブラウザ"] -->|LAN内のHTTP・8081番| caddy["WindowsのCaddy"]
+    caddy -->|127.0.0.1:8080| app["WSL 2のCompose・app"]
+    app <-->|読み書き| db[("SQLite・/data/mahjong-score.db")]
 ```
 
-ブラウザからのリクエストは図の上から下へ流れます。トンネルの接続はWSL側の `cloudflared` が外向きに開始します。公開試験用のComposeでは、アプリのポートをホストに公開しません。
-
-Accessは公開ホスト名全体を保護します。利用を許可された人は閲覧、編集、削除、インポート、エクスポートを行えます。公開試験を始めるには、Cloudflare側でホスト名とAccessポリシーを登録し、Tunnelで `Protect with Access` を有効にします。コネクタのトークンはWSL上のファイルからComposeのシークレットとして渡します。[公開試験手順](../README.md#wsl上でcloudflare-access付きの公開試験をする) · [公開試験用Compose](../compose.tunnel.yaml)
+CaddyはWindowsのLANアドレスで待ち受けます。アプリはループバックにポートを公開し、画面とAPIの両方を配信します。[LAN共有の手順](../README.md#windowsのcaddyでlan共有する) · [Caddyfile](../Caddyfile)
 
 ## WSLでのローカル開発
 
@@ -61,8 +42,7 @@ flowchart LR
 | 動かし方 | SQLiteの保存先 |
 | --- | --- |
 | `go run` で開発 | `data/mahjong-score-v2.db` |
-| Dockerでローカル確認 | `mahjong-score-local_mahjong-data-v2` ボリューム |
-| WSLで公開試験 | `mahjong-score-trial_mahjong-data-v2` ボリューム |
+| Dockerでローカル確認・LAN共有 | `mahjong-score-local_mahjong-data-v2` ボリューム |
 
 ```mermaid
 flowchart LR

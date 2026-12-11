@@ -1,0 +1,4 @@
+http://{$MAHJONG_LAN_IP}:8081 {
+	bind {$MAHJONG_LAN_IP}
+	reverse_proxy 127.0.0.1:8080
+}
