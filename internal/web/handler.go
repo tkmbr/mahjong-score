@@ -22,6 +22,7 @@ type Handler struct {
 func NewHandler(repository domain.Repository) http.Handler {
 	handler := &Handler{repository: repository}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/players", handler.listPlayers)
 	mux.HandleFunc("GET /api/health", handler.health)
 	mux.HandleFunc("GET /api/export", handler.exportData)
 	mux.HandleFunc("POST /api/import", handler.importData)
@@ -42,28 +43,35 @@ func NewHandler(repository domain.Repository) http.Handler {
 	return recoverMiddleware(logMiddleware(http.NewCrossOriginProtection().Handler(mux)))
 }
 
+func (h *Handler) listPlayers(w http.ResponseWriter, r *http.Request) {
+	players, err := h.repository.ListPlayers(r.Context())
+	if err != nil {
+		writeError(w, 500, "プレイヤーを取得できませんでした")
+		return
+	}
+	writeJSON(w, 200, players)
+}
+
 func (h *Handler) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 func (h *Handler) exportData(w http.ResponseWriter, r *http.Request) {
-	sessions, err := h.repository.ListSessions(r.Context())
+	snapshot, err := h.repository.ExportSnapshot(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "エクスポートデータを取得できませんでした")
 		return
 	}
+	sessions := snapshot.Sessions
 	backup := service.Backup{
+		Players:    snapshot.Players,
 		Format:     service.BackupFormat,
 		Version:    service.BackupVersion,
 		ExportedAt: time.Now().UTC(),
 		Sessions:   make([]service.BackupSession, 0, len(sessions)),
 	}
-	for _, session := range sessions {
-		games, err := h.repository.ListGames(r.Context(), session.ID)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "エクスポートデータを取得できませんでした")
-			return
-		}
+	for _, item := range sessions {
+		session, games := item.Session, item.Games
 		exportSession := service.BackupSession{
 			Name:     session.Name,
 			PlayedAt: session.PlayedAt.Format("2006-01-02"),
@@ -94,7 +102,7 @@ func (h *Handler) importData(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := h.repository.ImportSessions(r.Context(), sessions); err != nil {
+	if err := h.repository.ImportSessions(r.Context(), sessions, backup.Players...); err != nil {
 		writeError(w, http.StatusInternalServerError, "バックアップをインポートできませんでした")
 		return
 	}
@@ -151,15 +159,21 @@ func (h *Handler) saveSession(w http.ResponseWriter, r *http.Request, sessionID 
 
 	session := domain.Session{ID: sessionID, Name: input.Name, PlayedAt: playedAt}
 	if sessionID > 0 {
+		version, ok := expectedVersion(w, r)
+		if !ok {
+			return
+		}
+		session.Version = version
 		found, err := h.repository.UpdateSession(r.Context(), session)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "対局日を更新できませんでした")
 			return
 		}
 		if !found {
-			writeError(w, http.StatusNotFound, "対局日が見つかりません")
+			writeConflict(w)
 			return
 		}
+		session.Version++
 		writeJSON(w, http.StatusOK, session)
 		return
 	}
@@ -177,13 +191,17 @@ func (h *Handler) deleteSession(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	found, err := h.repository.DeleteSession(r.Context(), sessionID)
+	version, ok := expectedVersion(w, r)
+	if !ok {
+		return
+	}
+	found, err := h.repository.DeleteSession(r.Context(), sessionID, version)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "対局日を削除できませんでした")
 		return
 	}
 	if !found {
-		writeError(w, http.StatusNotFound, "対局日が見つかりません")
+		writeConflict(w)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -239,20 +257,38 @@ func (h *Handler) saveGame(w http.ResponseWriter, r *http.Request, gameID int64)
 	}
 	game := domain.Game{ID: gameID, SessionID: sessionID, RuleCitation: citation, Results: results}
 	if gameID > 0 {
-		found, err := h.repository.UpdateGame(r.Context(), game)
+		version, ok := expectedVersion(w, r)
+		if !ok {
+			return
+		}
+		game.Version = version
+		found, err := h.repository.UpdateGame(r.Context(), &game)
+		if errors.Is(err, domain.ErrConflict) {
+			writeConflict(w)
+			return
+		}
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "半荘結果を更新できませんでした")
 			return
 		}
 		if !found {
-			writeError(w, http.StatusNotFound, "半荘結果が見つかりません")
+			writeConflict(w)
 			return
 		}
 		writeJSON(w, http.StatusOK, game)
 		return
 	}
 
+	game.RequestID = r.Header.Get("Idempotency-Key")
+	if len(game.RequestID) == 0 || len(game.RequestID) > 128 {
+		writeError(w, 400, "送信IDが必要です")
+		return
+	}
 	game, err = h.repository.CreateGame(r.Context(), game)
+	if errors.Is(err, domain.ErrConflict) {
+		writeConflict(w)
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "半荘結果を保存できませんでした")
 		return
@@ -269,13 +305,17 @@ func (h *Handler) deleteGame(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	found, err := h.repository.DeleteGame(r.Context(), sessionID, gameID)
+	version, ok := expectedVersion(w, r)
+	if !ok {
+		return
+	}
+	found, err := h.repository.DeleteGame(r.Context(), sessionID, gameID, version)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "半荘結果を削除できませんでした")
 		return
 	}
 	if !found {
-		writeError(w, http.StatusNotFound, "半荘結果が見つかりません")
+		writeConflict(w)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -319,4 +359,16 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 
 func writeError(w http.ResponseWriter, status int, message string) {
 	writeJSON(w, status, map[string]string{"error": message})
+}
+
+func expectedVersion(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	value, err := strconv.ParseInt(r.Header.Get("X-Record-Version"), 10, 64)
+	if err != nil || value < 1 {
+		writeError(w, http.StatusPreconditionRequired, "編集開始時の更新番号が必要です")
+		return 0, false
+	}
+	return value, true
+}
+func writeConflict(w http.ResponseWriter) {
+	writeError(w, http.StatusConflict, domain.ErrConflict.Error())
 }

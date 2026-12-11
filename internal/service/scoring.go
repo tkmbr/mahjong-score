@@ -29,13 +29,21 @@ func ValidateResults(input []domain.Result) ([]domain.Result, error) {
 		return nil, ErrPlayerCount
 	}
 
+	seenIDs := make(map[string]bool)
 	seenNames := make(map[string]struct{}, domain.MaxPlayerCount)
 	total := 0
 	for i := range results {
-		if _, exists := seenNames[results[i].PlayerName]; exists {
-			return nil, errors.New("プレイヤー名が重複しています")
+		if results[i].PlayerID != "" {
+			if len(results[i].PlayerID) > 128 || seenIDs[results[i].PlayerID] {
+				return nil, errors.New("プレイヤーIDが不正または重複しています")
+			}
+			seenIDs[results[i].PlayerID] = true
+		} else {
+			if _, exists := seenNames[results[i].PlayerName]; exists {
+				return nil, errors.New("プレイヤー名が重複しています")
+			}
+			seenNames[results[i].PlayerName] = struct{}{}
 		}
-		seenNames[results[i].PlayerName] = struct{}{}
 		total += results[i].Score
 	}
 	if total != 0 {

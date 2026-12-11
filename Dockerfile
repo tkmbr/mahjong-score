@@ -14,5 +14,5 @@ COPY --from=build /out/mahjong-score /mahjong-score
 COPY --from=build --chown=65532:65532 /out/data /data
 EXPOSE 8080
 ENV ADDR=:8080
-ENV DATABASE_PATH=/data/mahjong-score.db
+ENV DATABASE_PATH=/data/mahjong-score-schema3.db
 ENTRYPOINT ["/mahjong-score"]

@@ -10,7 +10,7 @@ import (
 func TestValidateBackup(t *testing.T) {
 	input := Backup{
 		Format:  BackupFormat,
-		Version: BackupVersion,
+		Version: 2,
 		Sessions: []BackupSession{{
 			Name:     " 水曜セット ",
 			PlayedAt: "2026-07-30",
@@ -54,7 +54,7 @@ func TestValidateBackupRejectsFormatAndInvalidGame(t *testing.T) {
 	}
 	input := Backup{
 		Format:  BackupFormat,
-		Version: BackupVersion,
+		Version: 2,
 		Sessions: []BackupSession{{
 			Name:     "test",
 			PlayedAt: "2026-07-30",

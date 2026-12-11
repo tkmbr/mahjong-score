@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -51,7 +52,7 @@ func TestBackupPreservesSchemaAndRecords(t *testing.T) {
 	if err := repository.Backup(ctx, snapshot); err != nil {
 		t.Fatal(err)
 	}
-	if deleted, err := repository.DeleteSession(ctx, session.ID); err != nil || !deleted {
+	if deleted, err := repository.DeleteSession(ctx, session.ID, session.Version); err != nil || !deleted {
 		t.Fatalf("DeleteSession() = (%v, %v)", deleted, err)
 	}
 	restored, err := Open(snapshot)
@@ -77,8 +78,9 @@ INSERT INTO games(id, session_id, created_at) VALUES
  (1, 1, '2026-01-01T00:30:00Z'),
  (2, 1, '2025-12-31T16:00:00Z'),
  (3, 1, '2025-12-31T16:00:00Z');
-INSERT INTO game_results(game_id, position, player_name, score) VALUES
- (3, 0, 'A', 0), (2, 1, 'B', 0), (1, 0, 'A', 0), (2, 0, 'A', 0);`)
+INSERT INTO players VALUES('a','A'),('b','B');
+INSERT INTO game_results(game_id, position, player_id, player_name, score) VALUES
+ (3, 0, 'a','A', 0), (2, 1, 'b','B', 0), (1, 0, 'a','A', 0), (2, 0, 'a','A', 0);`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +134,7 @@ func TestUpdateAndDeleteRecords(t *testing.T) {
 		Path:     "5等サンマ/rule.pdf",
 		Title:    "5等サンマ",
 	}
-	if found, err := repository.UpdateGame(ctx, game); err != nil || !found {
+	if found, err := repository.UpdateGame(ctx, &game); err != nil || !found {
 		t.Fatalf("UpdateGame() = (%v, %v), want (true, nil)", found, err)
 	}
 
@@ -143,10 +145,10 @@ func TestUpdateAndDeleteRecords(t *testing.T) {
 	if len(games) != 1 || games[0].Results[0].Score != 40 || games[0].RuleCitation == nil || games[0].RuleCitation.Title != "5等サンマ" {
 		t.Fatalf("ListGames() after update = %#v", games)
 	}
-	if found, err := repository.DeleteGame(ctx, session.ID+1, game.ID); err != nil || found {
+	if found, err := repository.DeleteGame(ctx, session.ID+1, game.ID, games[0].Version); err != nil || found {
 		t.Fatalf("DeleteGame() for another session = (%v, %v), want (false, nil)", found, err)
 	}
-	if found, err := repository.DeleteGame(ctx, session.ID, game.ID); err != nil || !found {
+	if found, err := repository.DeleteGame(ctx, session.ID, game.ID, games[0].Version); err != nil || !found {
 		t.Fatalf("DeleteGame() = (%v, %v), want (true, nil)", found, err)
 	}
 
@@ -154,7 +156,11 @@ func TestUpdateAndDeleteRecords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if found, err := repository.DeleteSession(ctx, session.ID); err != nil || !found {
+	latest, err := repository.ListSessions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found, err := repository.DeleteSession(ctx, session.ID, latest[0].Version); err != nil || !found {
 		t.Fatalf("DeleteSession() = (%v, %v), want (true, nil)", found, err)
 	}
 	var resultCount int
@@ -179,7 +185,7 @@ func TestUpdatesReturnNotFound(t *testing.T) {
 	if found, err := repository.UpdateSession(ctx, domain.Session{ID: 999, Name: "なし"}); err != nil || found {
 		t.Fatalf("UpdateSession() = (%v, %v), want (false, nil)", found, err)
 	}
-	if found, err := repository.UpdateGame(ctx, domain.Game{ID: 999, SessionID: 999}); err != nil || found {
+	if found, err := repository.UpdateGame(ctx, &domain.Game{ID: 999, SessionID: 999}); err != nil || found {
 		t.Fatalf("UpdateGame() = (%v, %v), want (false, nil)", found, err)
 	}
 }
@@ -236,5 +242,88 @@ func TestImportSessions(t *testing.T) {
 	}
 	if games[0].RuleCitation != nil || games[1].RuleCitation == nil || games[1].RuleCitation.Title != "5等サンマ" {
 		t.Fatalf("imported rule citations = (%#v, %#v)", games[0].RuleCitation, games[1].RuleCitation)
+	}
+}
+
+func TestConcurrentGameSubmissionAndStaleEdits(t *testing.T) {
+	r, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	ctx := context.Background()
+	s, err := r.CreateSession(ctx, domain.Session{Name: "卓", PlayedAt: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := domain.Game{SessionID: s.ID, RequestID: "one-submission", Results: []domain.Result{{PlayerName: "A", Score: 2}, {PlayerName: "B", Score: -2}, {PlayerName: "C"}}}
+	type outcome struct {
+		game domain.Game
+		err  error
+	}
+	completed := make(chan outcome, 2)
+	for range 2 {
+		go func() { g, err := r.CreateGame(ctx, input); completed <- outcome{g, err} }()
+	}
+	first, second := <-completed, <-completed
+	if first.err != nil || second.err != nil || first.game.ID != second.game.ID || first.game.Results[0].PlayerID != second.game.Results[0].PlayerID {
+		t.Fatalf("replays: %+v %+v", first, second)
+	}
+	g := first.game
+	g.Results[0].Score = 3
+	g.Results[1].Score = -3
+	if ok, err := r.UpdateGame(ctx, &g); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if _, err := r.UpdateGame(ctx, &second.game); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("stale update: %v", err)
+	}
+	if ok, err := r.DeleteGame(ctx, s.ID, g.ID, second.game.Version); err != nil || ok {
+		t.Fatal(ok, err)
+	}
+	if ok, err := r.DeleteSession(ctx, s.ID, s.Version); err != nil || ok {
+		t.Fatal(ok, err)
+	}
+	altered := input
+	altered.Results = g.Results
+	if _, err := r.CreateGame(ctx, altered); !errors.Is(err, domain.ErrConflict) {
+		t.Fatalf("reused key: %v", err)
+	}
+	snap, err := r.ExportSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	games := snap.Sessions[0].Games
+	if len(snap.Players) != 3 || len(games) != 1 || games[0].Version != 2 || games[0].Results[0].Score != 3 {
+		t.Fatalf("snapshot = %+v", snap)
+	}
+}
+
+func TestLegacyPlayerNamesStayWithinImportedSession(t *testing.T) {
+	r, err := Open(filepath.Join(t.TempDir(), "legacy.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	ctx := context.Background()
+	game := domain.Game{CreatedAt: time.Now(), Results: []domain.Result{{PlayerName: "A"}, {PlayerName: "B"}, {PlayerName: "C"}}}
+	day := domain.SessionWithGames{Session: domain.Session{Name: "卓", PlayedAt: time.Now()}, Games: []domain.Game{game, game}}
+	if err := r.ImportSessions(ctx, []domain.SessionWithGames{day, day}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := r.ExportSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Players) != 6 {
+		t.Fatalf("expected 6 scoped players, got %d", len(snap.Players))
+	}
+	for _, day := range snap.Sessions {
+		if day.Games[0].Results[0].PlayerID != day.Games[1].Results[0].PlayerID {
+			t.Fatal("legacy identity split within day")
+		}
+	}
+	if snap.Sessions[0].Games[0].Results[0].PlayerID == snap.Sessions[1].Games[0].Results[0].PlayerID {
+		t.Fatal("legacy identity merged across days")
 	}
 }

@@ -8,7 +8,7 @@ WSL 2で開発し、Tailscale共有では同じGoアプリをDocker Composeで�
 flowchart LR
     browser["参加者のブラウザ"] -->|Tailscale内のHTTPS・8443番| serve["WindowsのTailscale Serve"]
     serve -->|127.0.0.1:8080| app["WSL 2のCompose・app"]
-    app <-->|読み書き| db[("SQLite・/data/mahjong-score.db")]
+    app <-->|読み書き| db[("SQLite・/data/mahjong-score-schema3.db")]
 ```
 
 WindowsのTailscale Serveが参加者からのHTTPSリクエストを受け、画面とAPIを同じGoアプリへ転送します。[起動手順](../README.md#windowsのtailscaleで共有する)
@@ -21,7 +21,7 @@ flowchart LR
 
     subgraph wsl["WSL 2"]
         app["go run ./cmd/server<br/>Go HTTPサーバー"]
-        db[("開発用SQLite<br/>data/mahjong-score-v2.db")]
+        db[("開発用SQLite<br/>data/mahjong-score-schema3.db")]
         app <-->|読み書き| db
 
         subgraph local["Docker Compose · mahjong-score-local"]
@@ -41,7 +41,7 @@ flowchart LR
 
 | 動かし方 | SQLiteの保存先 |
 | --- | --- |
-| `go run` で開発 | `data/mahjong-score-v2.db` |
+| `go run` で開発 | `data/mahjong-score-schema3.db` |
 | Dockerでローカル確認・Tailscale共有 | `mahjong-score-local_mahjong-data-v2` ボリューム |
 
 ```mermaid
@@ -54,4 +54,4 @@ flowchart LR
     snapshot -->|scripts/backup.sh が保存| backup
 ```
 
-SQLiteスナップショットはDBの復元用です。画面のインポート・エクスポートではJSON形式番号 `2` を使います。インポートした記録は既存データに追加されます。[バックアップと復元手順](../README.md#v2のdbとバックアップ) · [バックアップスクリプト](../scripts/backup.sh)
+SQLiteスナップショットはDBの復元用です。画面のインポート・エクスポートではJSON形式番号 `3` で出力し、形式番号 `2` と `3` を読み込みます。インポートした記録は既存データに追加されます。[バックアップと復元手順](../README.md#v2のdbとバックアップ) · [バックアップスクリプト](../scripts/backup.sh)

@@ -19,7 +19,7 @@ import (
 )
 
 func main() {
-	databasePath := envOrDefault("DATABASE_PATH", "./data/mahjong-score-v2.db")
+	databasePath := envOrDefault("DATABASE_PATH", "./data/mahjong-score-schema3.db")
 	if len(os.Args) > 1 {
 		if len(os.Args) != 2 || os.Args[1] != "backup" {
 			log.Fatal("usage: mahjong-score [backup]")

@@ -35,7 +35,8 @@ const historyPanel = document.querySelector("#history-panel");
 const scoreForm = document.querySelector("#score-form");
 const scoreControls = document.querySelector("#score-controls");
 const scoreInputs = document.querySelector("#score-inputs");
-const playerNameOptions = document.querySelector("#player-names");
+const playerCatalog = new Map();
+const duplicatePlayerNames = new Set();
 const scoreTotal = document.querySelector("#score-total");
 const gameTypeHint = document.querySelector("#game-type-hint");
 const formMessage = document.querySelector("#form-message");
@@ -62,7 +63,11 @@ let currentSessions = [];
 let currentGames = [];
 let editingGameID = null;
 let editingSessionID = null;
-let playerNamesBeforeEdit = null;
+let draftBeforeEdit = null;
+let editingGameVersion = null;
+let editingSessionVersion = null;
+let refreshing = false;
+let refreshGeneration = 0;
 let ruleCitationBeforeEdit = null;
 let mutationInProgress = false;
 let sessionsRequest = 0;
@@ -74,10 +79,11 @@ let tableOrder = localStorage.getItem("table-order") === "desc" ? "desc" : "asc"
 for (let index = 0; index < 4; index += 1) {
   scoreInputs.insertAdjacentHTML("beforeend", `
     <div class="score-entry">
-      <label>
-        <span>プレイヤー ${index + 1}</span>
-        <input name="player-${index}" list="player-names" autocomplete="off" placeholder="名前">
-      </label>
+      <div class="player-fields">
+        <label for="identity-${index}">プレイヤー ${index + 1}</label>
+        <select id="identity-${index}" name="identity-${index}" aria-label="プレイヤー ${index + 1} の選択"><option value="">新しいプレイヤー</option></select>
+        <input name="player-${index}" autocomplete="off" placeholder="名前" aria-label="プレイヤー ${index + 1}の表示名">
+      </div>
       <div class="score-field">
         <span>スコア</span>
         <input id="score-${index}" name="score-${index}" type="number" inputmode="numeric" required value="0" aria-label="プレイヤー ${index + 1}の1000点単位のスコア">
@@ -111,7 +117,11 @@ async function api(path, options = {}) {
   const body = await response.json().catch(() => {
     throw new Error("サーバーからの応答を読み取れませんでした。");
   });
-  if (!response.ok) throw new Error(body?.error || "通信に失敗しました。");
+  if (!response.ok) {
+    const error = new Error(body?.error || "通信に失敗しました。");
+    error.status = response.status;
+    throw error;
+  }
   return body;
 }
 
@@ -134,18 +144,24 @@ function updateControls() {
     button.disabled = historyBusy || !retryHistoryButton.hidden;
   }
   retryHistoryButton.disabled = historyBusy;
-  saveGameButton.disabled = historyBusy;
+  const sessionExists = currentSessions.some(session => String(session.id) === sessionSelect.value);
+  saveGameButton.disabled = historyBusy || !sessionExists;
   copyLatestGameButton.disabled = historyBusy || editingGameID !== null || currentGames.length === 0;
 }
 
 async function runMutation(message, pendingText, operation) {
   if (mutationInProgress) return;
+  refreshGeneration++;
   mutationInProgress = true;
   updateControls();
   showMessage(message, pendingText);
   try {
     await operation();
   } catch (error) {
+    if (error.status === 409) {
+      await loadSessions(sessionSelect.value, true);
+      if (sessionSelect.value) await loadGames();
+    }
     showMessage(message, error.message, true);
   } finally {
     mutationInProgress = false;
@@ -153,21 +169,21 @@ async function runMutation(message, pendingText, operation) {
   }
 }
 
-async function loadSessions(selectedID = sessionSelect.value) {
+async function loadSessions(selectedID = sessionSelect.value, keepDeleted = false) {
   const request = ++sessionsRequest;
   showMessage(sessionListMessage, "");
   try {
     const sessions = await api("/api/sessions");
     if (request !== sessionsRequest) return;
     currentSessions = sessions;
-    updateSessionOptions(selectedID);
+    updateSessionOptions(selectedID, keepDeleted);
   } catch (error) {
     if (request !== sessionsRequest) return;
     showMessage(sessionListMessage, `対局日の一覧を読み込めませんでした。${error.message} ページを開き直して再読み込みできます。`, true);
   }
 }
 
-function updateSessionOptions(selectedID) {
+function updateSessionOptions(selectedID, keepDeleted = false) {
   const previousID = sessionSelect.value;
   sessionSelect.innerHTML = '<option value="">対局日を選択してください</option>';
   for (const session of currentSessions) {
@@ -177,11 +193,16 @@ function updateSessionOptions(selectedID) {
     sessionSelect.append(option);
   }
   const nextID = String(selectedID);
-  sessionSelect.value = currentSessions.some(session => String(session.id) === nextID) ? nextID : "";
+  if (keepDeleted && nextID && !currentSessions.some(session => String(session.id) === nextID)) {
+    sessionSelect.add(new Option("削除された対局日", nextID));
+  }
+  sessionSelect.value = nextID;
+  if (sessionSelect.selectedIndex < 0) sessionSelect.value = "";
   if (sessionSelect.value !== previousID) selectSession();
 }
 
 function selectSession() {
+  refreshGeneration++;
   gamesRequest?.abort();
   gamesRequest = null;
   clearHistory();
@@ -199,10 +220,10 @@ function selectSession() {
 function clearHistory() {
   currentGames = [];
   gamesContainer.replaceChildren();
-  playerNameOptions.replaceChildren();
 }
 
 async function loadGames() {
+  refreshGeneration++;
   const sessionID = sessionSelect.value;
   if (!sessionID) return;
   gamesRequest?.abort();
@@ -215,24 +236,10 @@ async function loadGames() {
   try {
     const games = await api(`/api/sessions/${sessionID}/games`, {signal: request.signal});
     if (gamesRequest !== request) return;
-    currentGames = games;
-    const names = new Set();
-    for (const game of games) {
-      addRuleCitationOption(game.ruleCitation);
-      for (const result of game.results) names.add(result.playerName);
-    }
-    const options = document.createDocumentFragment();
-    for (const name of names) {
-      const option = document.createElement("option");
-      option.value = name;
-      options.append(option);
-    }
-    playerNameOptions.replaceChildren(options);
-    renderGames();
+    applyGames(games);
     showMessage(historyLoadMessage, "");
   } catch (error) {
     if (gamesRequest !== request) return;
-    clearHistory();
     showMessage(historyLoadMessage, `履歴を読み込めませんでした。${error.message}`, true);
     retryHistoryButton.hidden = false;
   } finally {
@@ -242,6 +249,69 @@ async function loadGames() {
     }
   }
 }
+
+function applyGames(games) {
+  currentGames = games;
+  for (const game of games) addRuleCitationOption(game.ruleCitation);
+  renderGames();
+  if (editingGameID !== null && games.find(game => game.id === editingGameID)?.version !== editingGameVersion) {
+    showMessage(formMessage, "この半荘は別の端末で変更または削除されました。入力内容と履歴を確認し、編集を開き直してください。", true);
+  }
+}
+
+function playerLabel(id, fallback) {
+  const name = playerCatalog.get(id) ?? fallback;
+  return duplicatePlayerNames.has(name) ? `${name}（${id.slice(0, 8)}）` : name;
+}
+
+function applyPlayers(players) {
+  playerCatalog.clear();
+  duplicatePlayerNames.clear();
+  const names = new Set();
+  for (const player of players) {
+    playerCatalog.set(player.id, player.name);
+    if (names.has(player.name)) duplicatePlayerNames.add(player.name);
+    names.add(player.name);
+  }
+  for (const select of scoreForm.querySelectorAll('select[name^="identity-"]')) {
+    const selected = select.value;
+    const selectedLabel = select.selectedOptions[0]?.text;
+    select.replaceChildren(new Option("新しいプレイヤー", ""));
+    for (const player of players) select.add(new Option(playerLabel(player.id, player.name), player.id));
+    if (selected && !playerCatalog.has(selected)) select.add(new Option(selectedLabel, selected));
+    select.value = selected;
+  }
+}
+
+function readDraft() {
+  return Array.from({length: 4}, (_, i) => ({
+    playerId: scoreForm.elements[`identity-${i}`].value,
+    playerName: scoreForm.elements[`player-${i}`].value,
+    score: scoreForm.elements[`score-${i}`].value,
+  }));
+}
+
+function writeDraft(results) {
+  for (let i = 0; i < 4; i++) {
+    const row = results[i];
+    const select = scoreForm.elements[`identity-${i}`];
+    if (row?.playerId && !Array.from(select.options).some(option => option.value === row.playerId)) {
+      select.add(new Option(row.playerName, row.playerId));
+    }
+    select.value = row?.playerId || "";
+    scoreForm.elements[`player-${i}`].value = row?.playerName ?? "";
+    scoreForm.elements[`score-${i}`].value = row?.score ?? "0";
+  }
+  updateTotal();
+}
+
+scoreForm.addEventListener("change", event => {
+  if (!event.target.name?.startsWith("identity-")) return;
+  const i = event.target.name.slice("identity-".length);
+  scoreForm.elements[`player-${i}`].value = event.target.value
+    ? (playerCatalog.get(event.target.value) ?? event.target.selectedOptions[0].text) : "";
+  updateTotal();
+});
 
 function renderGames() {
   updateHistoryViewButtons();
@@ -318,10 +388,10 @@ function getPlayerTotals() {
   const totals = new Map();
   for (const game of currentGames) {
     for (const result of game.results) {
-      totals.set(result.playerName, (totals.get(result.playerName) ?? 0) + result.score);
+      totals.set(result.playerId, (totals.get(result.playerId) ?? 0) + result.score);
     }
   }
-  return [...totals].map(([name, total]) => ({name, total}));
+  return [...totals].map(([id, total]) => ({name: displayName(id), total}));
 }
 
 function formatScore(score) {
@@ -357,13 +427,21 @@ function renderRuleCitation(citation, empty = "") {
   return `<a class="rule-citation" href="${escapeHTML(url)}" target="_blank" rel="noopener">${escapeHTML(citation.title)}</a>`;
 }
 
-function renderGamesTable() {
-  const playerNames = [];
+function displayName(id) {
+  if (playerCatalog.has(id)) return playerLabel(id, playerCatalog.get(id));
   for (const game of currentGames) {
-    for (const result of game.results) {
-      if (!playerNames.includes(result.playerName)) playerNames.push(result.playerName);
-    }
+    const result = game.results.find(item => item.playerId === id);
+    if (result) return playerLabel(id, result.playerName);
   }
+  return "";
+}
+
+function gamePlayerIDs() {
+  return [...new Set(currentGames.flatMap(game => game.results.map(result => result.playerId)))];
+}
+
+function renderGamesTable() {
+  const playerIDs = gamePlayerIDs();
 
   const gamesWithRound = currentGames.map((game, index) => ({game, round: index + 1}));
   if (tableOrder === "desc") gamesWithRound.reverse();
@@ -373,7 +451,7 @@ function renderGamesTable() {
       <thead>
         <tr>
           <th scope="col">回戦</th>
-          ${playerNames.map(name => `<th scope="col">${escapeHTML(name)}</th>`).join("")}
+          ${playerIDs.map(id => `<th scope="col">${escapeHTML(displayName(id))}</th>`).join("")}
           <th scope="col">記録時刻</th>
           <th scope="col">ルール</th>
           <th scope="col"><span class="visually-hidden">操作</span></th>
@@ -381,12 +459,12 @@ function renderGamesTable() {
       </thead>
       <tbody>
         ${gamesWithRound.map(({game, round}) => {
-          const scores = new Map(game.results.map(result => [result.playerName, result.score]));
+          const scores = new Map(game.results.map(result => [result.playerId, result.score]));
           return `
             <tr>
               <th scope="row">${round}回戦</th>
-              ${playerNames.map(name => {
-                const score = scores.get(name);
+              ${playerIDs.map(id => {
+                const score = scores.get(id);
                 return `<td>${score === undefined ? "—" : `<span class="score-value score-rank-${getScoreRank(game, score)}">${score.toLocaleString()}</span>`}</td>`;
               }).join("")}
               <td>${renderGameTime(game.createdAt)}</td>
@@ -401,9 +479,9 @@ function renderGamesTable() {
       <tfoot>
         <tr>
           <th scope="row">合計得点</th>
-          ${playerNames.map(name => {
+          ${playerIDs.map(id => {
             const total = currentGames.reduce((sum, game) => {
-              const result = game.results.find(item => item.playerName === name);
+              const result = game.results.find(item => item.playerId === id);
               return sum + (result?.score ?? 0);
             }, 0);
             return `<td>${formatScore(total)}</td>`;
@@ -418,20 +496,15 @@ function renderGamesTable() {
 }
 
 function renderGamesChart() {
-  const playerNames = [];
-  for (const game of currentGames) {
-    for (const result of game.results) {
-      if (!playerNames.includes(result.playerName)) playerNames.push(result.playerName);
-    }
-  }
+  const playerIDs = gamePlayerIDs();
 
-  const totals = new Map(playerNames.map(name => [name, 0]));
-  const series = new Map(playerNames.map(name => [name, [0]]));
+  const totals = new Map(playerIDs.map(id => [id, 0]));
+  const series = new Map(playerIDs.map(id => [id, [0]]));
   for (const game of currentGames) {
     for (const result of game.results) {
-      totals.set(result.playerName, totals.get(result.playerName) + result.score);
+      totals.set(result.playerId, totals.get(result.playerId) + result.score);
     }
-    for (const name of playerNames) series.get(name).push(totals.get(name));
+    for (const id of playerIDs) series.get(id).push(totals.get(id));
   }
 
   const width = 920;
@@ -461,11 +534,11 @@ function renderGamesChart() {
       <span>単位：千点</span>
     </div>
     <div class="score-chart-legend">
-      ${playerNames.map((name, index) => `
+      ${playerIDs.map((id, index) => `
         <span class="chart-legend-item">
           <i style="--series-color: ${colors[index % colors.length]}"></i>
-          ${escapeHTML(name)}
-          <strong class="${totals.get(name) < 0 ? "negative-score" : ""}">${formatScore(totals.get(name))}</strong>
+          ${escapeHTML(displayName(id))}
+          <strong class="${totals.get(id) < 0 ? "negative-score" : ""}">${formatScore(totals.get(id))}</strong>
         </span>`).join("")}
     </div>
     <div class="score-chart-scroll">
@@ -478,15 +551,15 @@ function renderGamesChart() {
         ${Array.from({length: currentGames.length + 1}, (_, round) => `
           <line class="chart-x-tick" x1="${x(round)}" y1="${height - padding.bottom}" x2="${x(round)}" y2="${height - padding.bottom + 6}"></line>
           <text class="chart-axis-label" x="${x(round)}" y="${height - padding.bottom + 24}" text-anchor="middle">${round === 0 ? "開始" : `${round}回`}</text>`).join("")}
-        ${playerNames.map((name, index) => {
+        ${playerIDs.map((id, index) => {
           const color = colors[index % colors.length];
-          const points = series.get(name);
+          const points = series.get(id);
           const path = points.map((score, round) => `${round === 0 ? "M" : "L"} ${x(round)} ${y(score)}`).join(" ");
           return `
             <path class="chart-series-line" d="${path}" stroke="${color}"></path>
             ${points.map((score, round) => `
               <circle class="chart-series-point" cx="${x(round)}" cy="${y(score)}" r="4" fill="${color}">
-                <title>${escapeHTML(name)}：${round === 0 ? "開始" : `${round}回戦`} ${formatScore(score)}</title>
+                <title>${escapeHTML(displayName(id))}：${round === 0 ? "開始" : `${round}回戦`} ${formatScore(score)}</title>
               </circle>`).join("")}`;
         }).join("")}
       </svg>
@@ -584,11 +657,7 @@ scoreInputs.addEventListener("click", event => {
 copyLatestGameButton.addEventListener("click", () => {
   const latestGame = currentGames.at(-1);
   if (copyLatestGameButton.disabled || !latestGame) return;
-  for (let index = 0; index < 4; index += 1) {
-    const result = latestGame.results[index];
-    scoreForm.elements[`player-${index}`].value = result?.playerName ?? "";
-    scoreForm.elements[`score-${index}`].value = String(result?.score ?? 0);
-  }
+  writeDraft(latestGame.results);
   ruleCitationSelect.value = addRuleCitationOption(latestGame.ruleCitation);
   showMessage(formMessage, "最新の半荘結果をコピーしました。");
   updateTotal();
@@ -600,24 +669,59 @@ scoreForm.addEventListener("submit", async event => {
   event.preventDefault();
   if (saveGameButton.disabled || !sessionSelect.value) return;
   const wasEditing = editingGameID !== null;
-  const results = Array.from({length: 4}, (_, index) => ({
-    playerName: scoreForm.elements[`player-${index}`].value,
-    score: Number(scoreForm.elements[`score-${index}`].value),
-  }));
+  const draft = readDraft();
+  const results = draft.map(row => ({...row, score: Number(row.score)}));
   const ruleCitation = ruleCitations.get(ruleCitationSelect.value) ?? null;
   const path = wasEditing
     ? `/api/sessions/${sessionSelect.value}/games/${editingGameID}`
     : `/api/sessions/${sessionSelect.value}/games`;
   await runMutation(formMessage, wasEditing ? "更新中…" : "保存中…", async () => {
-    await api(path, {
-      method: wasEditing ? "PUT" : "POST",
-      body: JSON.stringify({ruleCitation, results}),
-    });
+    const storageKey = `mahjong-pending-create-${sessionSelect.value}`;
+    const signature = JSON.stringify({ruleCitation, results});
+    const previous = !wasEditing && sessionStorage.getItem(storageKey);
+    const pending = previous ? JSON.parse(previous) : null;
+    if (pending && pending.signature !== signature &&
+        !confirm("前回の保存結果が未確認です。前回の入力を再送して結果を確認しますか？ 現在の入力内容は残ります。")) return;
+
+    const headers = {};
+    let body;
+    if (pending) {
+      body = pending.body;
+      headers["Idempotency-Key"] = pending.id;
+    } else {
+      // Allocate separate identities even when two new players share a display name.
+      const seats = results.map(row => row.playerName.trim() && !row.playerId
+        ? {...row, playerId: crypto.randomUUID()} : row);
+      body = JSON.stringify({ruleCitation, results: seats});
+      if (wasEditing) {
+        headers["X-Record-Version"] = String(editingGameVersion);
+      } else {
+        const id = crypto.randomUUID();
+        headers["Idempotency-Key"] = id;
+        sessionStorage.setItem(storageKey, JSON.stringify({id, signature, body}));
+      }
+    }
+    let saved;
+    try {
+      saved = await api(path, {method: wasEditing ? "PUT" : "POST", headers, body});
+    } catch (error) {
+      if (!wasEditing && (error.status === 400 || error.status === 409)) sessionStorage.removeItem(storageKey);
+      throw error;
+    }
     if (wasEditing) {
       cancelGameEdit();
     } else {
-      for (const input of scoreFields) input.value = "0";
-      updateTotal();
+      sessionStorage.removeItem(storageKey);
+      if (pending && pending.signature !== signature) {
+        await loadGames();
+        showMessage(formMessage, "前回送信した半荘の保存を確認しました。現在の入力内容を残しました。履歴を確認してください。");
+        return;
+      }
+      const usedSlots = draft.filter(row => row.playerName.trim());
+      saved.results.forEach((result, i) => {
+        usedSlots[i].playerId = result.playerId;
+      });
+      writeDraft(draft.map(row => ({...row, score: 0})));
     }
     showMessage(formMessage, wasEditing ? "更新しました。" : "保存しました。");
     await loadGames();
@@ -628,23 +732,15 @@ function startGameEdit(gameID) {
   const game = currentGames.find(item => item.id === gameID);
   if (!game) return;
   if (editingGameID === null) {
-    playerNamesBeforeEdit = Array.from({length: 4}, (_, index) =>
-      scoreForm.elements[`player-${index}`].value
-    );
+    draftBeforeEdit = readDraft();
     ruleCitationBeforeEdit = ruleCitationSelect.value;
   }
   editingGameID = gameID;
+  editingGameVersion = game.version;
   scorePanel.classList.add("is-editing");
   scorePanelMode.textContent = "EDITING";
   scorePanelTitle.textContent = "半荘結果を編集中";
-  for (let index = 0; index < 4; index += 1) {
-    scoreForm.elements[`player-${index}`].value = "";
-    scoreForm.elements[`score-${index}`].value = "0";
-  }
-  game.results.forEach((result, index) => {
-    scoreForm.elements[`player-${index}`].value = result.playerName;
-    scoreForm.elements[`score-${index}`].value = result.score;
-  });
+  writeDraft(game.results);
   ruleCitationSelect.value = addRuleCitationOption(game.ruleCitation);
   saveGameButton.textContent = "変更を保存";
   cancelGameEditButton.hidden = false;
@@ -655,18 +751,16 @@ function startGameEdit(gameID) {
 }
 
 function cancelGameEdit(restoreDraft = true) {
-  const namesToRestore = restoreDraft && editingGameID !== null ? playerNamesBeforeEdit : null;
+  const draft = restoreDraft ? draftBeforeEdit : null;
   editingGameID = null;
-  playerNamesBeforeEdit = null;
+  draftBeforeEdit = null;
+  editingGameVersion = null;
   scorePanel.classList.remove("is-editing");
   scorePanelMode.textContent = "NEW GAME";
   scorePanelTitle.textContent = "半荘結果を入力";
   saveGameButton.textContent = "半荘を保存";
   cancelGameEditButton.hidden = true;
-  for (let index = 0; index < 4; index += 1) {
-    scoreForm.elements[`player-${index}`].value = namesToRestore?.[index] ?? "";
-    scoreForm.elements[`score-${index}`].value = "0";
-  }
+  writeDraft(draft ?? []);
   ruleCitationSelect.value = restoreDraft ? ruleCitationBeforeEdit ?? "" : "";
   ruleCitationBeforeEdit = null;
   showMessage(formMessage, "");
@@ -686,9 +780,10 @@ gamesContainer.addEventListener("click", async event => {
   const deleteButton = event.target.closest("[data-delete-game]");
   if (!deleteButton) return;
   const gameID = Number(deleteButton.dataset.deleteGame);
+  const version = currentGames.find(game => game.id === gameID).version;
   if (!confirm("この半荘結果を削除しますか？")) return;
   await runMutation(historyActionMessage, "削除中…", async () => {
-    await api(`/api/sessions/${sessionSelect.value}/games/${gameID}`, {method: "DELETE"});
+    await api(`/api/sessions/${sessionSelect.value}/games/${gameID}`, {method: "DELETE", headers: {"X-Record-Version": String(version)}});
     if (editingGameID === gameID) cancelGameEdit();
     showMessage(historyActionMessage, "半荘を削除しました。");
     await loadGames();
@@ -745,8 +840,8 @@ async function readBackupCounts(file) {
   if (backup?.format !== "mahjong-score") {
     throw new Error("Mahjong Scoreのバックアップファイルを選んでください。");
   }
-  if (backup.version !== 2) {
-    throw new Error("形式番号2のバックアップを選んでください。");
+  if (![2, 3].includes(backup.version)) {
+    throw new Error("形式番号2または3のバックアップを選んでください。");
   }
   const sessions = backup.sessions ?? [];
   if (!Array.isArray(sessions) || sessions.some(session =>
@@ -776,6 +871,7 @@ sessionForm.addEventListener("submit", async event => {
   await runMutation(sessionMessage, wasEditing ? "更新中…" : "作成中…", async () => {
     const session = await api(wasEditing ? `/api/sessions/${editingSessionID}` : "/api/sessions", {
       method: wasEditing ? "PUT" : "POST",
+      headers: wasEditing ? {"X-Record-Version": String(editingSessionVersion)} : {},
       body: JSON.stringify({
         name: sessionNameInput.value,
         playedAt: sessionDateInput.value,
@@ -792,6 +888,7 @@ editSessionButton.addEventListener("click", () => {
   const session = currentSessions.find(item => item.id === Number(sessionSelect.value));
   if (!session) return;
   editingSessionID = session.id;
+  editingSessionVersion = session.version;
   sessionNameInput.value = session.name;
   sessionDateInput.value = session.playedAt.slice(0, 10);
   document.querySelector("#session-dialog-title").textContent = "対局日を編集";
@@ -805,7 +902,7 @@ deleteSessionButton.addEventListener("click", async () => {
   const session = currentSessions.find(item => item.id === Number(sessionSelect.value));
   if (!session || !confirm(`「${session.name}」と、その半荘結果をすべて削除しますか？`)) return;
   await runMutation(sessionActionMessage, "削除中…", async () => {
-    await api(`/api/sessions/${session.id}`, {method: "DELETE"});
+    await api(`/api/sessions/${session.id}`, {method: "DELETE", headers: {"X-Record-Version": String(session.version)}});
     currentSessions = currentSessions.filter(item => item.id !== session.id);
     updateSessionOptions("");
     showMessage(sessionActionMessage, "対局日を削除しました。");
@@ -819,5 +916,43 @@ function escapeHTML(value) {
   return element.innerHTML;
 }
 
-loadSessions();
+async function refreshView() {
+  if (document.hidden || refreshing || gamesRequest || mutationInProgress) return;
+  const generation = refreshGeneration;
+  const id = sessionSelect.value;
+  refreshing = true;
+  try {
+    const [sessions, players, games] = await Promise.all([
+      api("/api/sessions"), api("/api/players"), id ? api(`/api/sessions/${id}/games`) : null,
+    ]);
+    if (generation !== refreshGeneration || document.hidden || gamesRequest || mutationInProgress) return;
+    const catalogChanged = players.length !== playerCatalog.size || players.some(p => playerCatalog.get(p.id) !== p.name);
+    if (catalogChanged) applyPlayers(players);
+    showMessage(sessionListMessage, "");
+    if (JSON.stringify(sessions) !== JSON.stringify(currentSessions)) {
+      currentSessions = sessions;
+      updateSessionOptions(id, true);
+    }
+    if (games && (catalogChanged || !retryHistoryButton.hidden || JSON.stringify(games) !== JSON.stringify(currentGames))) {
+      applyGames(games);
+    }
+    retryHistoryButton.hidden = true;
+    updateControls();
+    showMessage(historyLoadMessage, id && !sessions.some(session => String(session.id) === id)
+      ? "この対局日は削除されました。別の対局日を選んでください。" : "");
+  } catch (error) {
+    if (generation === refreshGeneration && !mutationInProgress) {
+      showMessage(id ? historyLoadMessage : sessionListMessage, "更新を待っています。接続が戻ると自動で再取得します。");
+    }
+  } finally {
+    refreshing = false;
+  }
+}
+
+async function startView() {
+  await refreshView();
+  setInterval(refreshView, 5000);
+  document.addEventListener("visibilitychange", refreshView);
+}
+startView();
 updateTotal();
