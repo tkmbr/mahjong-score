@@ -7,7 +7,10 @@ if (( $# < 1 || $# > 2 )); then
     exit 2
 fi
 
-project=${2:-mahjong-score-v2}
+project_args=()
+if [[ -n ${2:-} ]]; then
+    project_args=(-p "$2")
+fi
 repo_dir=$(cd -- "$(dirname -- "$0")/.." && pwd)
 mkdir -p -- "$1"
 backup_dir=$(cd -- "$1" && pwd)
@@ -15,7 +18,7 @@ timestamp=$(date -u +%Y%m%dT%H%M%SZ)
 partial=$(mktemp "$backup_dir/.mahjong-score-$timestamp-XXXXXX")
 trap 'rm -f -- "$partial"' EXIT
 
-docker compose -p "$project" -f "$repo_dir/compose.yaml" exec -T app /mahjong-score backup > "$partial"
+docker compose "${project_args[@]}" -f "$repo_dir/compose.yaml" exec -T app /mahjong-score backup > "$partial"
 test -s "$partial"
 backup_path="$backup_dir/mahjong-score-$timestamp-${partial##*-}.db"
 mv -- "$partial" "$backup_path"

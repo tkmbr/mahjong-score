@@ -1,9 +1,10 @@
-name: mahjong-score-v2
+name: mahjong-score-local
 
 services:
   app:
-    build:
-      context: .
+    build: .
+    ports:
+      - "127.0.0.1:8080:8080"
     volumes:
       - mahjong-data-v2:/data
     restart: unless-stopped

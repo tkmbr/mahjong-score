@@ -35,7 +35,7 @@ flowchart LR
     browser -->|コンテナの確認| container
 ```
 
-配布用イメージを確認するときは `docker compose up --build -d` でアプリを起動します。ローカル用の [compose.override.yaml](../compose.override.yaml) が `127.0.0.1:8080` にだけポートを割り当てます。このときは `mahjong-score-local` プロジェクトのSQLiteボリュームを使います。ビルドで作った実行ファイルは、Distrolessイメージ上で非rootユーザーとして動きます。[ローカル確認手順](../README.md#配布用コンテナをローカルで確認する) · [Dockerfile](../Dockerfile)
+配布用イメージを確認するときは `docker compose up --build -d` でアプリを起動します。[compose.yaml](../compose.yaml) が `127.0.0.1:8080` にだけポートを割り当てます。このときは `mahjong-score-local` プロジェクトのSQLiteボリュームを使います。ビルドで作った実行ファイルは、Distrolessイメージ上で非rootユーザーとして動きます。[ローカル確認手順](../README.md#配布用コンテナをローカルで確認する) · [Dockerfile](../Dockerfile)
 
 ## データの保存先とバックアップ
 

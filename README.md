@@ -32,7 +32,7 @@ go run ./cmd/server
 docker compose up --build -d
 ```
 
-先に開発サーバーを停止して8080番を空けます。Composeはローカル用の `compose.override.yaml` を自動で読み込みます。ブラウザで <http://localhost:8080> を開くか、WSLから `curl --fail http://127.0.0.1:8080/api/health` で確認します。`docker compose down` で停止しても、`mahjong-score-local` プロジェクトのSQLiteボリュームは次回の確認にも使えます。
+先に開発サーバーを停止して8080番を空けます。ブラウザで <http://localhost:8080> を開くか、WSLから `curl --fail http://127.0.0.1:8080/api/health` で確認します。`docker compose down` で停止しても、`mahjong-score-local` プロジェクトのSQLiteボリュームは次回の確認にも使えます。
 
 ### 日付・タイムゾーン
 
@@ -67,16 +67,16 @@ docker compose up --build -d
 
 - v2は新規DBで始めます。Goは初回にスキーマバージョン `2` を記録し、バージョンなしの既存DBにテーブルがある場合は起動時にエラーを出します。Composeのボリューム名にはプロジェクト名と `mahjong-data-v2` が入ります。
 - JSONインポートは形式番号 `2` のバックアップを受け付けます。同じJSONを複数回取り込むと、記録もその回数分追加されます。
-- 起動中のComposeからSQLiteのスナップショットを取れます。保存先には公開ホストと別のストレージを指定し、常時運用では同じコマンドを定期実行します。第2引数が対象のComposeプロジェクト名です。
+- 起動中のComposeからSQLiteのスナップショットを取れます。保存先には公開ホストと別のストレージを指定し、常時運用では同じコマンドを定期実行します。通常は保存先だけを指定します。`docker compose -p` で別名を付けて起動した場合は、そのプロジェクト名を第2引数に指定します。
 
   ```bash
-  bash scripts/backup.sh /path/to/backup-storage mahjong-score-local
+  bash scripts/backup.sh /path/to/backup-storage
   ```
 
   常時稼働するホストで毎日4時に取る `crontab` の例です。絶対パスとプロジェクト名を実環境に合わせます。
 
   ```cron
-  0 4 * * * /usr/bin/bash /path/to/mahjong-score/scripts/backup.sh /path/to/backup-storage mahjong-score-local
+  0 4 * * * /usr/bin/bash /path/to/mahjong-score/scripts/backup.sh /path/to/backup-storage
   ```
 
   復元を確認するには、スナップショットのコピーを開発側で開きます。
