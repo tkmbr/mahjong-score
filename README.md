@@ -47,8 +47,17 @@ docker compose up --build -d
 ### 初回の準備
 
 1. ホストのWindowsにTailscaleをインストールし、自分のアカウントで接続します。移行前のCaddyを手動で起動している場合は、そのウィンドウで `Ctrl+C` を押して旧経路を終了します。
-2. Tailscale管理画面の **Users** から参加者を一般メンバーとして招待します。招待先はこのPCが参加しているネットワーク（tailnet）です。参加者にホストのTCP 8443への接続を許可してください。既存のtailnetに招待する場合は、他の端末やサービスに対しても現在のアクセスルールが適用されます。[ユーザー招待](https://tailscale.com/kb/1271/invite-any-user)・[アクセス制御](https://tailscale.com/kb/1018/acls)
+2. ホストが参加しているTailscaleネットワーク（tailnet）のアクセスルールを確認します。対局には参加者からホストのTCP 8443への接続が必要です。他の端末やサービスへの接続にも、このtailnetのルールが適用されます。[アクセス制御](https://tailscale.com/kb/1018/acls)
 3. WindowsのPowerShellで `tailscale serve status` を実行し、このアプリに使うHTTPSの8443番が空いていることを確認します。
+
+### 参加者を招待する
+
+ホストと同じtailnetの管理画面で **Users → Invite external users** を開きます。招待を送れるのはOwner、Admin、IT adminです。[Usersを開く](https://login.tailscale.com/admin/users)
+
+- **メールで送る場合** — 参加者のメールアドレスを入力し、ロールに **Member** を選んで **Invite** を押します。複数人のアドレスをまとめて入力できます。
+- **LINEなどで送る場合** — **Copy invite link** タブで **Member → Generate & copy invite link** を選び、本人に個別に送ります。リンクは1回限りなので、1人につき1本発行します。未使用の招待は30日で失効します。[Tailscale公式の招待手順](https://tailscale.com/docs/features/sharing/how-to/invite-any-user)
+
+招待と一緒に[参加者向けガイド](docs/participants.md)を渡します。対局時には、次の起動手順で表示される麻雀スコアのURLも参加者に送ります。
 
 ### 対局時の起動と停止
 
