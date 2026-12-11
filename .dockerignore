@@ -1,0 +1,13 @@
+.git
+.agents
+.aws
+.codex
+.env
+.env.*
+.secrets
+backups
+data
+**/*.db
+**/*.db-shm
+**/*.db-wal
+/mahjong-score

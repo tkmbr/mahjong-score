@@ -40,17 +40,11 @@ func TestValidateBackup(t *testing.T) {
 	}
 }
 
-func TestValidateBackupAcceptsVersionOne(t *testing.T) {
-	input := Backup{
-		Format:  BackupFormat,
-		Version: 1,
-		Sessions: []BackupSession{{
-			Name:     "旧バックアップ",
-			PlayedAt: "2026-07-30",
-		}},
-	}
-	if _, err := ValidateBackup(input); err != nil {
-		t.Fatalf("ValidateBackup(version 1) returned error: %v", err)
+func TestValidateBackupRejectsUnsupportedVersions(t *testing.T) {
+	for _, version := range []int{0, 1, BackupVersion + 1} {
+		if _, err := ValidateBackup(Backup{Format: BackupFormat, Version: version}); err == nil {
+			t.Errorf("ValidateBackup(version %d) succeeded", version)
+		}
 	}
 }
 

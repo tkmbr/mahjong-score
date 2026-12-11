@@ -2,8 +2,10 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -37,7 +39,7 @@ func NewHandler(repository domain.Repository) http.Handler {
 		panic(err)
 	}
 	mux.Handle("/", http.FileServer(http.FS(static)))
-	return recoverMiddleware(logMiddleware(mux))
+	return recoverMiddleware(logMiddleware(http.NewCrossOriginProtection().Handler(mux)))
 }
 
 func (h *Handler) health(w http.ResponseWriter, _ *http.Request) {
@@ -83,14 +85,7 @@ func (h *Handler) exportData(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) importData(w http.ResponseWriter, r *http.Request) {
 	const maxBackupSize = 10 << 20
 	var backup service.Backup
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBackupSize))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&backup); err != nil {
-		writeError(w, http.StatusBadRequest, "バックアップファイルの形式が正しくありません")
-		return
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
+	if err := decodeJSON(w, r, &backup, maxBackupSize); err != nil {
 		writeError(w, http.StatusBadRequest, "バックアップファイルの形式が正しくありません")
 		return
 	}
@@ -139,7 +134,7 @@ func (h *Handler) saveSession(w http.ResponseWriter, r *http.Request, sessionID 
 		Name     string `json:"name"`
 		PlayedAt string `json:"playedAt"`
 	}
-	if err := decodeJSON(w, r, &input); err != nil {
+	if err := decodeJSON(w, r, &input, 1<<20); err != nil {
 		writeError(w, http.StatusBadRequest, "入力形式が正しくありません")
 		return
 	}
@@ -228,7 +223,7 @@ func (h *Handler) saveGame(w http.ResponseWriter, r *http.Request, gameID int64)
 		RuleCitation *domain.RuleCitation `json:"ruleCitation"`
 		Results      []domain.Result      `json:"results"`
 	}
-	if err := decodeJSON(w, r, &input); err != nil {
+	if err := decodeJSON(w, r, &input, 1<<20); err != nil {
 		writeError(w, http.StatusBadRequest, "入力形式が正しくありません")
 		return
 	}
@@ -299,14 +294,25 @@ func positiveIDFromRequest(w http.ResponseWriter, r *http.Request, key, label st
 	return id, true
 }
 
-func decodeJSON(w http.ResponseWriter, r *http.Request, target any) error {
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+func decodeJSON(w http.ResponseWriter, r *http.Request, target any, limit int64) error {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		return errors.New("expected application/json")
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	decoder.DisallowUnknownFields()
-	return decoder.Decode(target)
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return errors.New("unexpected content after JSON value")
+	}
+	return nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
 }

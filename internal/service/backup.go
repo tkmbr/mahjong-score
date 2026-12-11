@@ -10,9 +10,8 @@ import (
 )
 
 const (
-	BackupFormat         = "mahjong-score"
-	BackupVersion        = 2
-	MinimumBackupVersion = 1
+	BackupFormat  = "mahjong-score"
+	BackupVersion = 2
 )
 
 type Backup struct {
@@ -38,7 +37,7 @@ func ValidateBackup(backup Backup) ([]domain.SessionWithGames, error) {
 	if backup.Format != BackupFormat {
 		return nil, errors.New("Mahjong Scoreのバックアップファイルではありません")
 	}
-	if backup.Version < MinimumBackupVersion || backup.Version > BackupVersion {
+	if backup.Version != BackupVersion {
 		return nil, fmt.Errorf("対応していないバックアップバージョンです: %d", backup.Version)
 	}
 	if len(backup.Sessions) > 10000 {

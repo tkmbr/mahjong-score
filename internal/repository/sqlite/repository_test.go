@@ -2,14 +2,70 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/tkmbr/mahjong-score/internal/domain"
 )
 
-func TestListGamesWithMixedTimezones(t *testing.T) {
+func TestOpenRejectsUnversionedDatabaseWithTables(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE TABLE sessions(id INTEGER PRIMARY KEY)"); err != nil {
+		t.Fatal(err)
+	}
+	repository, err := Open(path)
+	if err == nil {
+		repository.Close()
+		t.Fatal("Open accepted an unversioned database")
+	}
+	if !strings.Contains(err.Error(), "unversioned database") {
+		t.Fatal(err)
+	}
+	var version int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 0 {
+		t.Fatalf("original schema version = %d, err=%v", version, err)
+	}
+}
+
+func TestBackupPreservesSchemaAndRecords(t *testing.T) {
+	dir := t.TempDir()
+	repository, err := Open(filepath.Join(dir, "live with space.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	ctx := context.Background()
+	session, err := repository.CreateSession(ctx, domain.Session{Name: "バックアップ確認", PlayedAt: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := filepath.Join(dir, "snapshot.db")
+	if err := repository.Backup(ctx, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if deleted, err := repository.DeleteSession(ctx, session.ID); err != nil || !deleted {
+		t.Fatalf("DeleteSession() = (%v, %v)", deleted, err)
+	}
+	restored, err := Open(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	sessions, err := restored.ListSessions(ctx)
+	if err != nil || len(sessions) != 1 || sessions[0].ID != session.ID {
+		t.Fatalf("restored sessions = %v, err=%v", sessions, err)
+	}
+}
+
+func TestListGamesOrdersTiedGamesAndTheirResults(t *testing.T) {
 	r, err := Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -18,16 +74,21 @@ func TestListGamesWithMixedTimezones(t *testing.T) {
 	_, err = r.db.Exec(`
 INSERT INTO sessions(id, name, played_at) VALUES(1, 'test', '2026-01-01T00:00:00Z');
 INSERT INTO games(id, session_id, created_at) VALUES
- (1, 1, '2026-01-01T00:30:00+09:00'),
- (2, 1, '2025-12-31T16:00:00Z');
+ (1, 1, '2026-01-01T00:30:00Z'),
+ (2, 1, '2025-12-31T16:00:00Z'),
+ (3, 1, '2025-12-31T16:00:00Z');
 INSERT INTO game_results(game_id, position, player_name, score) VALUES
- (1, 0, 'A', 0), (2, 0, 'A', 0);`)
+ (3, 0, 'A', 0), (2, 1, 'B', 0), (1, 0, 'A', 0), (2, 0, 'A', 0);`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	games, err := r.ListGames(context.Background(), 1)
-	if err != nil || len(games) != 2 || games[0].ID != 1 || games[1].ID != 2 {
+	if err != nil || len(games) != 3 || games[0].ID != 2 || games[1].ID != 3 || games[2].ID != 1 {
 		t.Fatalf("games=%v err=%v", games, err)
+	}
+	results := games[0].Results
+	if len(results) != 2 || results[0].PlayerName != "A" || results[1].PlayerName != "B" {
+		t.Fatalf("game 2 results = %v", results)
 	}
 }
 
@@ -131,7 +192,7 @@ func TestImportSessions(t *testing.T) {
 	defer repository.Close()
 
 	createdAt := time.Date(2026, 7, 30, 14, 30, 0, 0, time.FixedZone("JST", 9*60*60))
-	laterCreatedAt := createdAt.Add(2 * time.Hour)
+	laterCreatedAt := createdAt.Add(2 * time.Hour).UTC()
 	results := []domain.Result{
 		{PlayerName: "A", Score: 30},
 		{PlayerName: "B", Score: 10},
@@ -166,6 +227,9 @@ func TestImportSessions(t *testing.T) {
 	}
 	if len(sessions) != 1 || len(games) != 2 || !games[0].CreatedAt.Equal(createdAt) || !games[1].CreatedAt.Equal(laterCreatedAt) {
 		t.Fatalf("imported sessions = %#v, games = %#v", sessions, games)
+	}
+	if games[0].CreatedAt.Location() != time.UTC || games[1].CreatedAt.Location() != time.UTC {
+		t.Fatalf("imported game times = (%s, %s), want UTC", games[0].CreatedAt, games[1].CreatedAt)
 	}
 	if games[0].ID >= games[1].ID {
 		t.Fatalf("imported game IDs = (%d, %d), want chronological IDs", games[0].ID, games[1].ID)

@@ -4,192 +4,97 @@
 
 ## 技術構成
 
-- Go 1.26（Dockerイメージは1.26.5に固定）
+- Go 1.26.11
 - SQLite
 - HTML / CSS / Vanilla JavaScript
 - Docker Compose
 
 フロントエンドにビルド工程はなく、静的ファイルはGoの実行ファイルに埋め込みます。
 
-## 起動
+開発環境、Tailscaleでの通信経路、データの保存先を図で確認できます。[Mahjong Score v2 構成図](docs/architecture.md)
 
-Windows側のPowerShellでリポジトリのディレクトリを開き、WSL内のDockerを使用します。
-WSL内でDocker Engineが起動している必要があります。
+## WSLで開発する
 
-```powershell
-wsl docker compose up --build
+1. WSL 2のLinux側（`~/dev` など）にリポジトリを置きます。以下のコマンドはすべてWSLのシェルで、リポジトリのルートから実行します。
+2. WSL内に [Go 1.26.11](https://go.dev/dl/) を入れます。コンテナで確認するときは、WSLからDocker EngineとComposeプラグインを使えることを `docker compose version` と `docker compose ps` で確認します。
+3. テストを実行してから、開発サーバーを起動します。
+
+```bash
+go test ./...
+go run ./cmd/server
 ```
 
-ブラウザで <http://localhost:8080> を開きます。SQLiteデータはDockerボリュームに保存されます。
+ブラウザで <http://localhost:8080> を開きます。開発用DBは `data/mahjong-score-v2.db` に作成されます。Go、HTML、CSS、JavaScriptを編集したらサーバーを再起動します。
+
+### 配布用コンテナをローカルで確認する
+
+```bash
+docker compose up --build -d
+```
+
+先に開発サーバーを停止して8080番を空けます。Composeはローカル用の `compose.override.yaml` を自動で読み込みます。ブラウザで <http://localhost:8080> を開くか、WSLから `curl --fail http://127.0.0.1:8080/api/health` で確認します。`docker compose down` で停止しても、`mahjong-score-local` プロジェクトのSQLiteボリュームは次回の確認にも使えます。
 
 ### 日付・タイムゾーン
 
-- Composeとイメージは `TZ=Asia/Tokyo` を設定し、Goにタイムゾーンデータを組み込みます。サーバーログは日本時間です。
+- Goにタイムゾーンデータを組み込みます。サーバーログの既定は日本時間です。
 - 画面の記録時刻と対局日の初期値は、端末の設定に関係なく日本時間です。
-- 新規記録・インポート時の記録日時とバックアップ出力日時はUTCを使用します。既存日時はオフセットを含めて解釈し、実際の時刻順に表示します。
-- DB・API・バックアップの形式は維持し、既存データの移行は行いません。
+- バックアップに含まれる記録日時はオフセットを含めて解釈します。半荘の記録日時はUTCで保存し、実際の時刻順に表示します。
 
-## Tailscale経由で共有する
+## WindowsのTailscaleで共有する
 
-インターネットへ直接公開せず、招待したTailscaleユーザーだけに共有する場合の手順です。
-閲覧者にもTailscaleアカウントとTailscaleクライアントが必要です。
+参加者に渡す資料は[スマホで対局に参加する](docs/participants.md)です。参加者はTailscaleに接続し、ブラウザでローカル版と同じ対局データを開きます。Windowsファイアウォールにアプリ用の受信規則を追加する必要はありません。
 
-### 1. Tailscale Serveを開始する
+### 初回の準備
 
-アプリを`localhost:8080`で起動した状態で、アプリを実行しているマシン上から次を実行します。
+1. ホストのWindowsにTailscaleをインストールし、自分のアカウントで接続します。移行前のCaddyを手動で起動している場合は、そのウィンドウで `Ctrl+C` を押して旧経路を終了します。
+2. Tailscale管理画面の **Users** から参加者を一般メンバーとして招待します。招待先はこのPCが参加しているネットワーク（tailnet）です。参加者にホストのTCP 8443への接続を許可してください。既存のtailnetに招待する場合は、他の端末やサービスに対しても現在のアクセスルールが適用されます。[ユーザー招待](https://tailscale.com/kb/1271/invite-any-user)・[アクセス制御](https://tailscale.com/kb/1018/acls)
+3. WindowsのPowerShellで `tailscale serve status` を実行し、このアプリに使うHTTPSの8443番が空いていることを確認します。
 
-```bash
-tailscale serve --bg 8080
-```
+### 対局時の起動と停止
 
-設定を確認します。
+1. WSLのリポジトリで `docker compose up -d` を実行します。コード変更を取り込んだときは `docker compose up --build -d` を使います。
+2. **WindowsのPowerShell** でリポジトリのフォルダーを開き、次を実行します。スクリプトはアプリの応答を確かめてから、Tailscale内にHTTPSの入口を作ります。
 
-```bash
-tailscale serve status
-```
+   ```powershell
+   .\scripts\serve.ps1
+   ```
 
-次のように表示されれば、TailscaleがHTTPSの443番ポートで受けた通信を
-`127.0.0.1:8080`へ転送しています。
+   直接実行する場合は `tailscale serve --https=8443 http://127.0.0.1:8080` です。初回にHTTPSの有効化を求められたら、表示された設定リンクを開きます。[Tailscale Serve](https://tailscale.com/docs/reference/tailscale-cli/serve)
+3. 出力にある **`https://…ts.net:8443`** を末尾のポート番号まで参加者に伝えます。参加者のスマホでURLを開き、テスト用の半荘を保存して再読み込みします。接続できる参加者は記録の編集・削除もできます。
+4. 共有中はPCを起動したままにします。共有の終了はPowerShellで `Ctrl+C`、アプリの停止はWSLで `docker compose down` です。次回も同じSQLiteボリュームを使います。
 
-```text
-https://<machine-name>.<tailnet-name>.ts.net (tailnet only)
-|-- / proxy http://127.0.0.1:8080
-```
+## v2のDBとバックアップ
 
-### 2. 閲覧者を招待する
+- v2は新規DBで始めます。Goは初回にスキーマバージョン `2` を記録し、バージョンなしの既存DBにテーブルがある場合は起動時にエラーを出します。Composeのボリューム名にはプロジェクト名と `mahjong-data-v2` が入ります。
+- JSONインポートは形式番号 `2` のバックアップを受け付けます。同じJSONを複数回取り込むと、記録もその回数分追加されます。
+- 起動中のComposeからSQLiteのスナップショットを取れます。保存先には公開ホストと別のストレージを指定し、常時運用では同じコマンドを定期実行します。第2引数が対象のComposeプロジェクト名です。
 
-Tailscale管理画面の **Users > Invite external users** から、閲覧者を`Member`として
-招待します。閲覧者が招待を承認してTailscaleクライアントからこのtailnetへ接続した後、
-User approvalが有効な場合は管理者側でもユーザーを承認します。
+  ```bash
+  bash scripts/backup.sh /path/to/backup-storage mahjong-score-local
+  ```
 
-Personalプランの無料ユーザー数には所有者自身と参加済みの招待ユーザーが含まれます。
+  常時稼働するホストで毎日4時に取る `crontab` の例です。絶対パスとプロジェクト名を実環境に合わせます。
 
-### 3. WebアクセスだけをGrantで許可する
+  ```cron
+  0 4 * * * /usr/bin/bash /path/to/mahjong-score/scripts/backup.sh /path/to/backup-storage mahjong-score-local
+  ```
 
-公開元マシンのTailscale IPv4アドレスを確認します。
+  復元を確認するには、スナップショットのコピーを開発側で開きます。
 
-```bash
-tailscale ip -4
-```
+  ```bash
+  snapshot=/path/to/backup-storage/mahjong-score-YYYYMMDDTHHMMSSZ-XXXXXX.db
+  mkdir -p data
+  cp -- "$snapshot" data/restore-test.db
+  ADDR=127.0.0.1:8081 DATABASE_PATH=data/restore-test.db go run ./cmd/server
+  ```
 
-管理画面の **Access controls** を開き、既存ポリシーをバックアップしてから編集します。
-次は、所有者の端末間通信を維持し、招待ユーザーには公開元マシンのHTTPSだけを許可する
-最小構成例です。IPアドレスとメールアドレスは実際の値に置き換えます。
+  <http://localhost:8081> で記録を確認できます。
 
-```json
-{
-  "hosts": {
-    "mahjong-score": "100.64.0.10"
-  },
-
-  "grants": [
-    {
-      "src": ["owner@example.com"],
-      "dst": ["autogroup:self"],
-      "ip": ["*"]
-    },
-    {
-      "src": ["guest@example.com"],
-      "dst": ["mahjong-score"],
-      "ip": ["tcp:443"]
-    }
-  ],
-
-  "tests": [
-    {
-      "src": "guest@example.com",
-      "accept": ["mahjong-score:443"],
-      "deny": [
-        "mahjong-score:22",
-        "mahjong-score:8080"
-      ]
-    }
-  ]
-}
-```
-
-Grantで許可するポートは、バックエンドの8080番ではなくTailscale Serveが待ち受ける
-TCP 443番です。
-
-`tests`は実際のアクセス権を追加する設定ではありません。ポリシー保存時に、閲覧者から
-443番への接続が許可され、22番と8080番への接続が拒否されることを静的に検証します。
-将来のポリシー変更で意図せず権限が広がるのを検出するために残します。
-
-#### allow-allルールに注意する
-
-Grantは加算式であり、狭いGrantを追加しても既存の広い許可を上書きできません。
-初期設定などに次のようなallow-allのGrantが残っていると、閲覧者も他の端末やポートへ
-アクセスできます。
-
-```json
-{
-  "src": ["*"],
-  "dst": ["*"],
-  "ip": ["*"]
-}
-```
-
-旧形式の`acls`を併用している場合も含め、閲覧者に一致する広い許可がないことを確認します。
-一方、既存ポリシーを上記例で単純に置き換えると、SSH、Taildrop、exit nodeなど現在利用中の
-通信を止める可能性があります。必要な既存ルールを個別に残したうえでallow-allを整理します。
-
-### 4. 接続を確認する
-
-閲覧者が対象tailnetへ接続した状態で、Serveのステータスに表示されたURLを開きます。
-
-```text
-https://<machine-name>.<tailnet-name>.ts.net
-```
-
-CLIから確認する場合は次を実行します。
-
-```bash
-curl -I https://<machine-name>.<tailnet-name>.ts.net
-```
-
-443番への接続が成功し、次のような直接接続が失敗することも確認します。
-
-```bash
-curl --connect-timeout 5 http://<machine-name>.<tailnet-name>.ts.net:8080
-ssh <machine-name>.<tailnet-name>.ts.net
-```
-
-Grantはネットワーク接続を制限するもので、Webアプリ内のユーザー認証にはなりません。
-機密性の高いデータを扱う場合は、後述の`oauth2-proxy`などアプリケーション層の認証も
-追加します。
-
-### 5. Serveを停止する
-
-```bash
-tailscale serve off
-```
-
-## 開発コマンド
-
-```powershell
-wsl docker compose build
-wsl sh -lc 'docker run --rm -v "$PWD:/src" -w /src golang:1.26.5-bookworm go test ./...'
-wsl docker compose down
-```
-
-テストは公式Goイメージ内で実行するため、Windows側にGoをインストールする必要はありません。
-ローカルでGoコマンドを直接実行する場合はGo 1.26が必要です。Go 1.21以降の
-`GOTOOLCHAIN=auto`（デフォルト）を利用している環境では、必要なGo 1.26
-ツールチェーンが自動的にダウンロードされます。インストール済みのGo自体の
-バージョンは変更されません。
-
-開発中にSQLiteのスキーマを変更した場合は、migrationを行わずボリュームを作り直します。
-
-```powershell
-wsl docker compose down --volumes
-wsl docker compose up --build
-```
-
-## 現在のMVP
+## 機能
 
 - 対局日の作成
 - 対局日の編集・削除
-- 4人分の名前とスコアの入力
+- 3人または4人の名前とスコアの入力
 - 半荘結果の一覧表示
 - 半荘結果の編集・削除
 - 全データのJSONエクスポート
@@ -198,46 +103,15 @@ wsl docker compose up --build
 
 スコアは1000点単位の整数で入力します。たとえば40,000点は`40`です。
 ウマ・オカなどのルール計算は行わず、入力値をそのまま保存します。
-4人分のスコアは、合計が`0`になる必要があります。
+入力したスコアの合計は`0`にします。
+
+## 保存・削除が遅いとき
+
+1. ブラウザの開発者ツールのNetworkで、保存・削除（`POST` / `PUT` / `DELETE`）と、その後の一覧取得（`GET`）の所要時間を個別に見ます。
+2. 対応するGoログの `duration=` と比べます。Go側も遅い場合は、処理やSQLiteの待ち時間を調べます。同じデータでローカル接続とTailscale経由のURLを比べ、Tailscale経由のURLでだけ遅ければ経路やプロキシを調べます。
+3. 通信が完了した後に画面の反映が遅ければ、ブラウザの描画時間を調べます。
 
 ## 今後の開発候補
 
-### 認証・認可
-
-現在はTailscale内での利用のみを想定していますが、アプリ自体には認証・認可機能がありません。
-今後は、アプリの前段に`oauth2-proxy`を配置し、OIDC対応の認証プロバイダーへ
-ログインを委譲する構成を第一候補とします。
-
-想定する構成は次のとおりです。
-
-```text
-ブラウザ
-  -> Tailscale Serve
-  -> oauth2-proxy
-  -> Mahjong Score
-```
-
-- Mahjong Scoreのポートはホストへ直接公開せず、Docker内部からのみ接続可能にする
-- `oauth2-proxy`が認証済みリクエストだけをアプリへ転送する
-- Go側でも認証済みユーザーのヘッダーを検証し、直接アクセスを拒否する
-- 一般利用者と管理者を分け、削除・インポート・エクスポートなどの権限を制御する
-- 操作ログに認証済みユーザーを記録する
-- OIDCクライアントシークレットやCookie暗号鍵はGitで管理しない
-
-パスワードをアプリで保持せずに済むよう、認証プロバイダーにはパスキー
-（WebAuthn）対応のサービスを利用します。パスキーの登録、署名検証、紛失時の復旧は
-認証プロバイダーへ委譲し、Mahjong ScoreはOIDCの認証結果のみを利用する方針です。
-
-将来、外部の認証プロバイダーへ依存しないことが要件になった場合は、
-Go用のWebAuthnライブラリを使用した直接実装も検討します。その場合は、固定したHTTPS
-ドメイン、RP IDとOriginの厳密な検証、複数パスキー、セッション管理、CSRF対策、
-招待制のユーザー登録、アカウント復旧手段をあわせて設計する必要があります。
-
-### 公開範囲と堅牢化
-
-- Dockerの公開先をlocalhostに限定し、Tailscale Serve経由でのみアクセス可能にする
-- Tailscale Grantsでアクセス可能なユーザーと端末を限定する
-- HTTPサーバーにRead、Write、Idleの各タイムアウトを設定する
 - 名前・スコア・インポート件数に実用的な上限を設ける
-- SQLiteデータの定期バックアップを用意する
 - Content Security Policyなどのセキュリティヘッダーを追加する

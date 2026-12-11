@@ -31,6 +31,8 @@
         <button id="edit-session-button" class="text-button" type="button">編集</button>
         <button id="delete-session-button" class="danger-button" type="button">削除</button>
       </div>
+      <p id="session-action-message" class="message session-message" role="status" hidden></p>
+      <p id="session-list-message" class="message session-message" role="status" hidden></p>
     </section>
 
     <section id="score-panel" class="panel" hidden>
@@ -51,20 +53,24 @@
       </div>
 
       <form id="score-form">
-        <div id="score-inputs" class="score-entry-grid"></div>
-        <div class="form-footer">
-          <div class="score-status">
-            <p id="score-total">合計 0点</p>
-            <span id="game-type-hint">4人麻雀として保存</span>
+        <fieldset id="score-controls" aria-label="半荘結果">
+          <div id="score-inputs" class="score-entry-grid"></div>
+          <datalist id="player-names"></datalist>
+          <p class="score-keyboard-hint">点数欄はEnterで次へ、Shift+Enterで前へ</p>
+          <div class="form-footer">
+            <div class="score-status">
+              <p id="score-total">合計 0（千点）</p>
+              <span id="game-type-hint"></span>
+            </div>
+            <a class="history-hint" href="#history-panel">半荘履歴を見る <span aria-hidden="true">↓</span></a>
+            <div class="form-actions">
+              <button id="copy-latest-game" class="text-button" type="button" disabled>最新半荘結果をコピー</button>
+              <button id="cancel-game-edit" class="text-button" type="button" hidden>編集をキャンセル</button>
+              <button id="save-game-button" class="primary-button" type="submit">半荘を保存</button>
+            </div>
           </div>
-          <a class="history-hint" href="#history-panel">半荘履歴を見る <span aria-hidden="true">↓</span></a>
-          <div class="form-actions">
-            <button id="copy-latest-game" class="text-button" type="button" disabled>最新半荘結果をコピー</button>
-            <button id="cancel-game-edit" class="text-button" type="button" hidden>編集をキャンセル</button>
-            <button id="save-game-button" class="primary-button" type="submit">半荘を保存</button>
-          </div>
-        </div>
-        <p id="form-message" class="message" role="status"></p>
+        </fieldset>
+        <p id="form-message" class="message" role="status" hidden></p>
       </form>
     </section>
 
@@ -89,11 +95,14 @@
           </div>
         </div>
       </div>
+      <p id="history-action-message" class="message history-message" role="status" hidden></p>
+      <p id="history-load-message" class="message history-message" role="status" hidden></p>
+      <button id="retry-history-button" class="text-button" type="button" hidden>履歴を再読み込み</button>
       <div id="games" class="games"></div>
     </section>
   </main>
 
-  <dialog id="session-dialog">
+  <dialog id="session-dialog" aria-labelledby="session-dialog-title">
     <form id="session-form">
       <div class="dialog-heading">
         <h2 id="session-dialog-title">対局日を作成</h2>
@@ -101,8 +110,20 @@
       </div>
       <label>名前<input id="session-name" required placeholder="水曜セット"></label>
       <label>日付<input id="session-date" type="date" required></label>
-      <p id="session-message" class="message" role="status"></p>
+      <p id="session-message" class="message" role="status" hidden></p>
       <button id="save-session-button" class="primary-button" type="submit">作成する</button>
+    </form>
+  </dialog>
+
+  <dialog id="import-dialog" aria-labelledby="import-dialog-title" aria-describedby="import-summary import-note">
+    <form method="dialog">
+      <h2 id="import-dialog-title">バックアップを追加</h2>
+      <p id="import-summary"></p>
+      <p id="import-note">既存の記録に追加します。同じファイルを再度追加すると記録が重複します。</p>
+      <div class="dialog-actions">
+        <button class="text-button" type="submit" value="cancel" autofocus>キャンセル</button>
+        <button class="primary-button" type="submit" value="import">追加する</button>
+      </div>
     </form>
   </dialog>
 
